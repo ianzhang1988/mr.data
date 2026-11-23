@@ -355,6 +355,13 @@ class PostgresStore:
         identity = self._resolve_user_identity(id_or_name)
         if identity is None:
             return False
+        # X-3（改进 111）：protected 守卫下沉 store 层（对齐 delete 的拒绝模式），
+        # server/未来调用方不可绕过 CLI 层 pre-check。语义镜像 cli.py identity edit：
+        # protected 只拒 name/role 变更，description-only 编辑合法。
+        if identity.is_protected and (name is not None or role is not None):
+            raise ValueError(
+                f"Cannot rename or change role of protected identity '{identity.name}'"
+            )
         with self._cursor(commit=True) as cur:
             cur.execute(
                 """

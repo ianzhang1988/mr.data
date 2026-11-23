@@ -100,12 +100,25 @@ def test_default_identity_delete_falls_back_to_protected(pg):
     assert fallback.id != identity_id
 
 
-def test_protected_identity_rename_rejected_at_cli(pg, pg_available):
-    """T-14：protected 身份改名/改角色在 CLI 层被拒绝（cli.py identity edit 守卫）。
+def test_protected_identity_rename_rejected_at_store(pg):
+    """X-3（改进 111）：protected 守卫下沉 store 层——改名/改 role 抛 ValueError；
+    description-only 编辑仍合法（精确镜像 CLI pre-check 语义）。"""
+    with pytest.raises(ValueError):
+        pg.update_user_identity("Picard", name="Renamed")
+    with pytest.raises(ValueError):
+        pg.update_user_identity("Picard", role="新角色")
 
-    注意：store 层 update_user_identity 目前无 protected 守卫（拒绝发生在
-    CLI 层），该边界已在测试报告 T-14 中记录。
-    """
+    # description-only：合法路径，锁死「不能 blanket 拒绝」
+    assert pg.update_user_identity("Picard", description="updated desc")
+    picard = pg.get_user_identity("Picard")
+    assert picard is not None
+    assert picard.description == "updated desc"
+    assert picard.name == "Picard"
+
+
+def test_protected_identity_rename_rejected_at_cli(pg, pg_available):
+    """T-14/X-3：protected 身份改名/改角色在 CLI 层被拒（pre-check 友好提示）；
+    store 层守卫（改进 111）为 server/未来调用方的防御纵深，语义一致。"""
     if not pg_available:
         pytest.skip("PostgreSQL not available")
 

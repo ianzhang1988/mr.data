@@ -357,3 +357,10 @@
     - **探测日志**：`chroma.embedding_dim_probed`（details 含 model+dim，model 取 fn.model_name 无则类型名）。
     - 测试：T-15 盲过测试改写为 `test_fingerprint_records_probed_actual_dim`（锁实测维度入指纹）+ 新增 `test_fingerprint_probes_each_collection_fn_separately`（两集合不同 fn 各探各的）；test_chroma_backup 改 fn 换 dim 触发 mismatch（不再 monkeypatch 声明配置，备份断言 768→8）；no-prefix 用例预探测清记录防探针样本污染 raw-text 断言。slow 真实模型用例不受影响（768=实测）。文档 database-design.md CollectionMetadata 行对位。全量基线：**402 passed, 1 skipped / 56s**（上一基线 401 + 1 净新用例）。
     - **子 agent 独立验证**（正确性质检）：9 项清单全过——删除彻底（src 零残留、validator 无引用）、测试有真实约束力（回退声明值必挂）、71 项回归全绿；无必须修项。顺手补 `test_dim_probe_emits_log_event`（caplog 锁定 chroma.embedding_dim_probed 事件，拍板「探测加日志」的测试锚）。两条记录在案的可选项：① `_probed_dims` 按 id(fn) 缓存，同 store 内旧 fn 被 GC 后新 fn 复用 id 会命中陈旧 dim（仅测试接缝可达，最小修法=结果挂 fn 属性）；② fn 返回空列表/空向量时探测错误信息不明确（dim=0 静默入指纹）。全量复跑 **403 passed, 1 skipped / 57s**。
+
+
+111. ✅ **pending_decisions 最后两条拍板实施（X-2 + X-3）**（2026-11-23）：
+    - **X-2 run() prune 异常保护**：`prune_stale_memories` 调用包 try/except（attribution.py:185 一带）——异常记 `offline.prune_failed` warning（details 含 error）、`pruned_count` 记 0、`offline.completed` 照常发射，对齐 F-16 精神（prune 故障不阻断本轮）。当前 prune 内部已不抛，此为防御纵深。
+    - **X-3 protected 守卫下沉 store 层**：`update_user_identity` 增加 protected 拒绝（postgres.py:355 一带，对齐 delete 模式）——**语义精确镜像 CLI pre-check**：只拒 name/role 变更，description-only 编辑合法（不能 blanket 拒绝，否则卡死 CLI 既有合法路径）；CLI 层友好提示保留，store 守卫为 server/未来调用方防御纵深。
+    - 测试 +2：X-2 空会话 run + prune 抛错 → completed 照常 + prune_failed 事件 + 不穿透；X-3 store 层改名/改 role 拒 + description-only 合法（锁死非 blanket 语义）。实施插曲：caplog 捕获 0 事件——`get_logger` 惰性配置在引擎构造时重置 propagate，须先构造引擎再开传播；CLI 用例过时 docstring（「store 层无守卫」）同步更新。全量基线：**405 passed, 1 skipped / 54s**（上一基线 403 + 2 新用例）。
+    - **pending_decisions.md 自此全部清零**（D 系列 18 条 + L 系列 3 条 + X 系列 4 条均闭环）。

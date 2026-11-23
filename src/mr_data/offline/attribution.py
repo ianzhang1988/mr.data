@@ -182,10 +182,23 @@ class AttributionEngine:
             total_sessions += 1
             total_deltas += applied
 
-        pruned_count = self.chroma.prune_stale_memories(
-            settings.memory_dialogue_retention_days,
-            settings.memory_min_recall_count,
-        )
+        # prune 故障不阻断本轮（X-2/改进 111）：prune 内部虽已不抛（get/delete
+        # 失败均返回 0+事件），此处为防御纵深——异常穿透会使 offline.completed
+        # 不发射，看日志会误判整轮归因失败。
+        try:
+            pruned_count = self.chroma.prune_stale_memories(
+                settings.memory_dialogue_retention_days,
+                settings.memory_min_recall_count,
+            )
+        except Exception as exc:
+            pruned_count = 0
+            self.logger.warning(
+                "Memory prune failed; run still completes",
+                extra={
+                    "event": "offline.prune_failed",
+                    "details": {"error": str(exc)},
+                },
+            )
 
         self.logger.info(
             "Offline attribution completed",

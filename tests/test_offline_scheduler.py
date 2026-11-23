@@ -158,6 +158,34 @@ def test_scheduler_stop_wakes_sleeping_loop(
     assert len(capture_events(caplog, "offline.schedule_started")) == 1
 
 
+def test_scheduler_start_is_idempotent(
+    pg_available, reset_pg_state, temp_log_dir, caplog, monkeypatch
+):
+    # start 幂等：重复 start 返回同一线程、不新增线程；stop 后可再 start。
+    pg = PostgresStore()
+    engine = _FakeEngine(dsn=pg.dsn)
+    scheduler = OfflineScheduler(engine, cron_expr="0 * * * *")
+    open_log_propagation(caplog, monkeypatch, "mr_data.offline")
+
+    before = len(threading.enumerate())
+    thread1 = scheduler.start()
+    thread2 = scheduler.start()
+
+    assert thread2 is thread1
+    assert len(threading.enumerate()) == before + 1
+
+    scheduler.stop()
+    assert not thread1.is_alive()
+    # 幂等：只有第一条 start 真正建了线程（事件在调度线程内异步发射，stop join 后断言）
+    assert len(capture_events(caplog, "offline.schedule_started")) == 1
+
+    thread3 = scheduler.start()  # stop 后重 start 正常
+    assert thread3 is not thread1
+    assert thread3.is_alive()
+    scheduler.stop()
+    assert not thread3.is_alive()
+
+
 # ---------- CLI：手动 offline 与调度同锁互斥 ----------
 
 

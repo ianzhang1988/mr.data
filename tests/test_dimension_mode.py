@@ -8,6 +8,7 @@ doc/testing-guidelines.md：锁定行为与状态，提示文案不逐字断言
 
 import re
 
+import psycopg
 import pytest
 
 from mr_data.interactive import dimensions as dimmode
@@ -18,6 +19,7 @@ from mr_data.models import (
     DialogueVectorRef,
     PersonalityEvent,
 )
+from mr_data.offline import OFFLINE_ADVISORY_LOCK_KEY
 
 pytestmark = pytest.mark.usefixtures("reset_pg_state")
 
@@ -327,6 +329,75 @@ def test_delete_decline_first_confirm(pg, chroma_store):
         f"/delete {dim_id}", "n", "/quit",
     ]))
     assert pg.get_dimension(dim_id) is not None
+
+
+# --- 归因互斥（改进 A.3）：离线归因在跑时变更命令被拒绝 ---
+
+def _hold_advisory_lock(pg):
+    """独立连接持有离线归因 advisory lock（会话级，连接关闭即释放）。"""
+    conn = psycopg.connect(pg.dsn)
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_try_advisory_lock(%s)", (OFFLINE_ADVISORY_LOCK_KEY,))
+        assert cur.fetchone()[0], "前置条件：advisory lock 应能获得"
+    return conn
+
+
+def test_deactivate_rejected_while_attribution_running(pg, capsys, caplog, monkeypatch):
+    open_log_propagation(caplog, monkeypatch, "mr_data.interactive.dimensions")
+    dim_id = _noncore(pg)
+    blocker = _hold_advisory_lock(pg)
+    try:
+        with caplog.at_level("INFO"):
+            run_dimension_mode(pg, input_fn=_scripted([
+                f"/deactivate {dim_id}", "y", "/quit",
+            ]))
+    finally:
+        blocker.close()
+    out = capsys.readouterr().out
+    assert "归因进行中" in out  # 安全关键拒绝文案
+    assert pg.get_dimension(dim_id).active is True  # 维度仍 active
+    assert _audit_records(caplog, "dimension_deactivate") == []  # 无变更审计
+    rejected = _audit_records(caplog, "dimension_mutation_rejected")
+    assert len(rejected) == 1 and rejected[0].details["command"] == "deactivate"
+
+
+def test_reactivate_rejected_while_attribution_running(pg, capsys, caplog, monkeypatch):
+    open_log_propagation(caplog, monkeypatch, "mr_data.interactive.dimensions")
+    dim_id = _noncore(pg)
+    pg.set_dimension_active(dim_id, False)
+    blocker = _hold_advisory_lock(pg)
+    try:
+        with caplog.at_level("INFO"):
+            run_dimension_mode(pg, input_fn=_scripted([
+                f"/reactivate {dim_id}", "y", "/quit",
+            ]))
+    finally:
+        blocker.close()
+    out = capsys.readouterr().out
+    assert "归因进行中" in out
+    assert pg.get_dimension(dim_id).active is False  # 维度仍 inactive
+    assert _audit_records(caplog, "dimension_reactivate") == []
+    rejected = _audit_records(caplog, "dimension_mutation_rejected")
+    assert len(rejected) == 1 and rejected[0].details["command"] == "reactivate"
+
+
+def test_delete_rejected_while_attribution_running(pg, chroma_store, capsys, caplog, monkeypatch):
+    open_log_propagation(caplog, monkeypatch, "mr_data.interactive.dimensions")
+    dim_id, _ = _seed_deletable(pg, chroma_store)
+    blocker = _hold_advisory_lock(pg)
+    try:
+        with caplog.at_level("INFO"):
+            run_dimension_mode(pg, chroma=chroma_store, input_fn=_scripted([
+                f"/delete {dim_id}", "y", str(dim_id), "/quit",
+            ]))
+    finally:
+        blocker.close()
+    out = capsys.readouterr().out
+    assert "归因进行中" in out
+    assert pg.get_dimension(dim_id) is not None  # 维度行仍在
+    assert _audit_records(caplog, "dimension_delete") == []
+    rejected = _audit_records(caplog, "dimension_mutation_rejected")
+    assert len(rejected) == 1 and rejected[0].details["command"] == "delete"
 
 
 # --- 审计日志 ---

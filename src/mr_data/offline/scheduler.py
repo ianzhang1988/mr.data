@@ -214,6 +214,11 @@ class OfflineScheduler:
                 break
 
     def start(self) -> threading.Thread:
+        """启动守护线程。幂等：已启动时直接返回现有线程，不再新建；
+        stop() 后再次 start 正常（清 stop_event 并重建线程）。"""
+        if self._thread is not None and self._thread.is_alive():
+            return self._thread
+        self._stop_event.clear()
         self._thread = threading.Thread(
             target=self._run_loop,
             name="mr-data-offline-scheduler",

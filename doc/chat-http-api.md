@@ -47,7 +47,7 @@ flowchart LR
 三个结构决策：
 
 1. **模块即新增，不动现有模块**。`mr_data.server` 下分 `app.py`（FastAPI 工厂与端点）与 `main.py`（uvicorn 启动入口）；唯一被触碰的现有文件是 config.py 增加两个配置键（§7）与 graph.py 增加一个可选参数（§4），均为向后兼容的纯增量。
-2. **应用工厂 + 共享单例**：`create_app(graph=None, pg=None, start_scheduler=None)`。各参数为 None 时按现有默认值装配（等价于 cli.chat 的装配段）；非 None 时原样使用——测试经 TestClient 注入 `FakeLLMClient` 时零真实基建。装配出的 `DialogueGraph` 是进程级单例（内部已持有 pg pool/chroma/llm，连接按 dsn 进程级共享，天然适合复用）。
+2. **应用工厂 + 共享单例**：`create_app(graph=None, start_scheduler=None)`。graph 为 None 时按现有默认值装配（等价于 cli.chat 的装配段）；非 None 时原样使用——测试经 TestClient 注入 `FakeLLMClient` 时零真实基建。pg 不单独注入：端点层与 /offline 同源统一从 `graph.pg` 取（全应用无两库场景）。装配出的 `DialogueGraph` 是进程级单例（内部已持有 pg pool/chroma/llm，连接按 dsn 进程级共享，天然适合复用）。`start_scheduler` 控制的调度器在 lifespan startup 段启动（进程实际 serve 才开始）、shutdown 段停止。
 3. **通用装配层：`mr_data/runtime.py`，cli.chat 为薄适配壳**。装配逻辑（schema init/seed、离线归因引擎、调度器及其降级语义）收敛在 `build_runtime() -> Runtime`（Runtime 持有 graph/pg/offline_engine/scheduler 与 start/stop 生命周期）；server 与 TUI 共用这一个装配入口，杜绝双写漂移。cli.chat 只保留交互层职责（输入循环、slash 命令、评分询问、/newsession 线程），其可观察行为由 §8.1 行为清单钉住。graph.py 与 runtime.py 共同构成「TUI 与 HTTP 之下的通用层」：前者是通用对话引擎，后者是通用运行环境。
 
 ## 3. API 契约
@@ -272,7 +272,7 @@ flowchart LR
 - **共享边界**：TUI 与 HTTP 每轮对话都收敛到同一个 `DialogueGraph.chat()`；运行环境装配收敛到同一个 `mr_data/runtime.build_runtime()`。通用层之下无任何复制。
 - **通用层构成**：`graph.py`（通用对话引擎）+ `runtime.py`（通用装配：`build_runtime() -> Runtime`，持有 graph/pg/offline_engine/scheduler 及 start/stop，内含调度器降级语义）。`runtime.py` 不承担任何交互职责。
 - **cli.chat 薄适配壳**：chat 命令体 =「`runtime = build_runtime(...)` + 输入循环 + slash 命令 + 评分询问 + /newsession 线程 + `finally` 清理」，装配语句全部在通用层。会话级状态（`current_session_id` 游标、评分对话、后台归因线程）属于交互层，留在 cli.chat，不进通用层。
-- **server 直接用通用层**：`create_app()` 默认路径调 `build_runtime()`；server 进程启动 = `Runtime.start()`，进程退出 = `Runtime.stop()`（lifespan 接驳，对应 TUI 的进入 `try` 之前与 `finally`）。会话级动作全部是一等端点：close 端点 = 评分 + close（对齐 §8.1 第 3 条），不在 server 侧保留「当前会话」隐式状态——HTTP 无状态，会话归属由路径参数显式给出（TUI 的隐式游标是交互循环的产物，HTTP 不模仿）。
+- **server 直接用通用层**：`create_app()` 默认路径调 `build_runtime()`；server 进程启动（lifespan startup 段）= `Runtime.start()`，进程退出（lifespan shutdown 段）= `Runtime.stop()`（lifespan 接驳，对应 TUI 的进入 `try` 之前与 `finally`）——start 与 stop 同挂 lifespan 两侧，`OfflineScheduler.start()` 幂等。会话级动作全部是一等端点：close 端点 = 评分 + close（对齐 §8.1 第 3 条），不在 server 侧保留「当前会话」隐式状态——HTTP 无状态，会话归属由路径参数显式给出（TUI 的隐式游标是交互循环的产物，HTTP 不模仿）。
 - **评分语义差异已声明**：§5 中 HTTP 对非法评分返回 400，而 TUI 是警告后跳过——这是两处刻意差异之一（另一处是 HTTP 恒返回 references，不受 `--show-references` 影响），其余行为逐字对齐。
 
 ### 8.3 装配边界：组件归属与告警接驳

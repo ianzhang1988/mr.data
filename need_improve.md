@@ -12,10 +12,12 @@
 
 # 待改进
 
-无（2026-11-21 清零，F-7/F-9/F-17 完成后 review/remaining_items.md 再无待实施条目；后续新任务另起）。
+暂无。
 
 # 已完成的改进项
 （保留最近三条，完成的条目放到 finished_improvement.md 中归档；35-84 已迁移归档）
+
+102. ✅ pending_decisions.md A.2/A.3/A.4 三条：调度器 start 幂等（含 stop 后重启清 stop_event）+ start 挪 lifespan startup 与 stop 对称；维度模式 /deactivate、/reactivate、/delete 加归因互斥锁（拿不到锁黄字拒绝+审计，锁内包 delete 的 PG 删除+Chroma purge）；create_app 删 pg 参数统一走 graph.pg（端点与 /offline 同源）。详见 finished_improvement.md #102。
 
 101. ✅ F-7/F-9/F-17 收尾（remaining_items.md 清零）：create_app docstring 承认 start_scheduler 仅默认装配路径生效；手动 `mr-data offline` 收敛到 guarded_offline_run(source="manual")（locked/busy 黄字提示+退出码 1，failed 退出码 1 不上栈，补齐进程内互斥与事件族）；/newsession 后台归因 failed 补黄色重试提示；scheduler.py docstring 与 offline-attribution.md #1 契约同步。详见 finished_improvement.md #101。
 

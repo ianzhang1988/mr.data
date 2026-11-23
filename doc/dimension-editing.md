@@ -3,7 +3,7 @@
 > 状态：**已实施（改进 90，按本文裁决记录定稿）**。契约结论已回填：offline-attribution.md#3「无复活路径」已修订、decisions.md 已登记 D-90、00-index/02-glossary 已登记。
 > 一句话目标：实现一个「维度编辑模式」（stateful mini-REPL）——进入后只有维度维护命令可用，带状态条与帮助；chat 里 `/dimension` 进入，CLI 里 `mr-data dimension` 直接进入，两入口跑同一个模式循环。
 > 前置阅读：[doc/design/offline-attribution.md](design/offline-attribution.md#3)（维度调整规则、核心保护）、[doc/design/02-glossary.md](design/02-glossary.md)（维度定义）、[testing-guidelines.md](testing-guidelines.md)（测试编写指引）。本文是维度编辑模式的交互契约。
-> 修订记录：v2 应用户裁决加入 active 编辑/复活重置计数/删除已停用维度（推翻「无复活路径」，见「与既有设计的关系」节）；v3 应用户要求改为**状态化交互模式**（`/dimension` 进入子状态、TUI 状态条、CLI 直入模式）；v4 裁决完成（见裁决记录节）：**全命令统一单斜杠**（模式内 `/list` `/edit` `/help` `/quit` 等，与 chat 主层同一前缀体系）、不保留直达形式、**变更操作加审计日志**——定稿；v4.2 移除本文对测试的全部要求，测试编写统一由 testing-guidelines.md 指导。
+> 修订记录：v2 应用户裁决加入 active 编辑/复活重置计数/删除已停用维度（推翻「无复活路径」，见「与既有设计的关系」节）；v3 应用户要求改为**状态化交互模式**（`/dimension` 进入子状态、TUI 状态条、CLI 直入模式）；v4 裁决完成（见裁决记录节）：**全命令统一单斜杠**（模式内 `/list` `/edit` `/help` `/quit` 等，与 chat 主层同一前缀体系）、不保留直达形式、**变更操作加审计日志**——定稿；v4.2 移除本文对测试的全部要求，测试编写统一由 testing-guidelines.md 指导；v4.3 增补归因互斥用户可见行为：离线归因执行中 `/deactivate` `/reactivate` `/delete` 被拒绝并提示稍后再试（2.2）。
 
 ## 1. 目标与范围
 
@@ -42,6 +42,8 @@
 | `/quit` | 退出模式 | 否 |
 
 参数非数字 / id 不存在 / 目标为 core：就地提示错误并回到 `dim>` 等待（模式不退出）。
+
+离线归因正在执行时，`/deactivate`、`/reactivate`、`/delete` 会被拒绝并提示「归因进行中，请稍后再试。」，不产生任何变更；交互确认照常进行，仅在确认通过后的落库前拒绝。待归因结束后再执行即可。
 
 ### 2.3 chat 入口
 

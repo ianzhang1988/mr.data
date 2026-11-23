@@ -18,7 +18,6 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from mr_data.db import PostgresStore
 from mr_data.logging import get_logger
 from mr_data.models.personality import Session
 from mr_data.offline import AttributionEngine, guarded_offline_run
@@ -70,22 +69,23 @@ class CloseSessionRequest(BaseModel):
 
 def create_app(
     graph: Optional[DialogueGraph] = None,
-    pg: Optional[PostgresStore] = None,
     start_scheduler: Optional[bool] = None,
 ) -> FastAPI:
-    """应用工厂（§2 决策 2）。依赖为 None 时按 TUI 相同默认值装配共享单例；
+    """应用工厂（§2 决策 2）。graph 为 None 时按 TUI 相同默认值装配共享单例；
     非 None 时原样使用（测试经 TestClient 注入 FakeLLM/假 store，零真实基建）。
+    pg 不单独注入：端点层与 /offline 同源统一从 graph.pg 取。
 
     start_scheduler：默认（None）仅在默认装配路径启动调度器（镜像 TUI），
     注入依赖的测试路径默认不启动，避免守护线程噪音。
     注意：该参数只在默认装配路径生效——注入路径没有 runtime 可供启动，
     传 True 也不会启动调度器（改进 101 F-7）。
+    调度器在 lifespan startup 段启动（进程实际 serve 才开始）、shutdown 段停止，
+    与 stop 对称；工厂调用但不 serve 时不启动调度器。
     """
     startup_warnings: list[str] = []
-    if graph is None or pg is None:
+    if graph is None:
         runtime: Optional[Runtime] = build_runtime()
-        graph = graph or runtime.graph
-        pg = pg or runtime.pg
+        graph = runtime.graph
         startup_warnings = runtime.startup_warnings
         if start_scheduler is None:
             start_scheduler = True
@@ -112,9 +112,6 @@ def create_app(
                 },
             )
 
-    if start_scheduler and runtime is not None and runtime.scheduler is not None:
-        runtime.start()
-
     for warning in startup_warnings:
         logger.info(
             "Runtime startup warning",
@@ -123,6 +120,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        if start_scheduler and runtime is not None and runtime.scheduler is not None:
+            runtime.start()
         yield
         if runtime is not None:
             runtime.stop()
@@ -146,13 +145,13 @@ def create_app(
         requested = body.session_id if body else None
         if requested is not None:
             requested = requested.strip() or None
-        if requested is not None and pg.get_session(requested) is not None:
+        if requested is not None and graph.pg.get_session(requested) is not None:
             return _error(
                 "session_already_exists",
                 f"session {requested!r} already exists",
                 409,
             )
-        session_id = pg.create_session(requested)
+        session_id = graph.pg.create_session(requested)
         return JSONResponse(
             status_code=201,
             content={"session_id": session_id, "status": "active"},
@@ -160,7 +159,7 @@ def create_app(
 
     @app.get("/sessions/{session_id}")
     def get_session(session_id: str) -> JSONResponse:
-        session = pg.get_session(session_id)
+        session = graph.pg.get_session(session_id)
         if session is None:
             return _error("session_not_found", f"session {session_id!r} not found", 404)
         return JSONResponse(content=_session_payload(session))
@@ -176,7 +175,7 @@ def create_app(
             return _error(
                 "invalid_message", "content is required and must be non-empty", 400
             )
-        session = pg.get_session(session_id)
+        session = graph.pg.get_session(session_id)
         if session is None:
             return _error("session_not_found", f"session {session_id!r} not found", 404)
         if session.status != "active":
@@ -216,7 +215,7 @@ def create_app(
 
     @app.post("/sessions/{session_id}/close")
     def close_session(session_id: str, body: Optional[CloseSessionRequest] = None) -> JSONResponse:
-        session = pg.get_session(session_id)
+        session = graph.pg.get_session(session_id)
         if session is None:
             return _error("session_not_found", f"session {session_id!r} not found", 404)
         if session.status != "active":
@@ -233,7 +232,7 @@ def create_app(
                 )
             # 评分写入失败不执行关会话，驱动方可修正后重试（§3.6 执行序）
             try:
-                pg.update_session_rating(session_id, rating.score, rating.comment)
+                graph.pg.update_session_rating(session_id, rating.score, rating.comment)
             except Exception as exc:
                 logger.warning(
                     "Failed to write session rating",
@@ -245,7 +244,7 @@ def create_app(
                 )
                 return _error("rating_failed", str(exc), 500)
         try:
-            pg.close_session(session_id)
+            graph.pg.close_session(session_id)
         except Exception as exc:
             return _error("internal_error", str(exc), 500)
         return JSONResponse(content={"session_id": session_id, "status": "closed"})

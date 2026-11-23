@@ -8,6 +8,8 @@
 """
 
 import shutil
+from contextlib import contextmanager
+from typing import Iterator
 
 from rich import print as rprint
 from rich.prompt import Prompt
@@ -15,6 +17,7 @@ from rich.live import Live
 
 from mr_data.logging import get_logger
 from mr_data.models import PersonalityDimension
+from mr_data.offline import OFFLINE_ADVISORY_LOCK_KEY, advisory_lock
 from mr_data.offline.attribution import purge_dimension_vectors
 
 logger = get_logger("mr_data.interactive.dimensions")
@@ -51,6 +54,7 @@ MSG_INVALID_ID = "参数需为维度 id 数字：{arg}"
 MSG_GIVE_UP = "已放弃该命令"
 MSG_ALREADY_OFF = "维度 {id} 已是停用状态"
 MSG_ALREADY_ACTIVE = "维度 {id} 已是活跃状态"
+MSG_ATTRIBUTION_BUSY = "归因进行中，请稍后再试。"
 
 
 def _counts(dim: PersonalityDimension) -> str:
@@ -154,6 +158,32 @@ def _audit(event: str, *, dimension_id: int, entry: str, **details) -> None:
     )
 
 
+@contextmanager
+def _mutation_guard(store) -> Iterator[bool]:
+    """归因互斥守卫：与离线归因共用 PG advisory lock，锁内包住整个人工变更。
+
+    yield True 表示拿到锁，调用方须在 with 块内执行变更（锁内受保护）；
+    yield False 表示离线归因在跑（锁被占）或锁获取阶段异常（PG 暂不可达，
+    保守拒绝）。锁作用域仅限单个变更操作，不包交互确认。
+    """
+    in_critical = False
+    try:
+        with advisory_lock(store.dsn, OFFLINE_ADVISORY_LOCK_KEY) as acquired:
+            in_critical = True
+            yield acquired
+    except Exception:
+        if in_critical:
+            raise  # 临界区（已获得锁）异常原样上抛，不改变既有错误语义
+        yield False  # 锁连接/获取阶段失败：视同未拿到锁，保守拒绝
+
+
+def _reject_during_attribution(command: str, dim_id: int, entry: str) -> None:
+    """归因互斥拒绝：黄字提示 + 审计记录，不执行变更。"""
+    rprint(f"[yellow]{MSG_ATTRIBUTION_BUSY}[/yellow]")
+    _audit("dimension_mutation_rejected", dimension_id=dim_id, entry=entry,
+           command=command)
+
+
 def cmd_edit(store, args: list[str], input_fn, entry: str) -> None:
     if args:
         dim_id = _parse_id(args, "edit")
@@ -232,7 +262,11 @@ def cmd_deactivate(store, args: list[str], input_fn, entry: str) -> None:
     if not _confirm("确认停用？", input_fn):
         rprint(MSG_GIVE_UP)
         return
-    store.set_dimension_active(dim_id, False)
+    with _mutation_guard(store) as ok:
+        if not ok:
+            _reject_during_attribution("deactivate", dim_id, entry)
+            return
+        store.set_dimension_active(dim_id, False)
     _audit("dimension_deactivate", dimension_id=dim_id, entry=entry,
            counts=_counts(dim))
     rprint(f"✓ 已停用维度 {dim_id}")
@@ -256,7 +290,11 @@ def cmd_reactivate(store, args: list[str], input_fn, entry: str) -> None:
     if not _confirm("确认复活？", input_fn):
         rprint(MSG_GIVE_UP)
         return
-    store.set_dimension_active(dim_id, True)
+    with _mutation_guard(store) as ok:
+        if not ok:
+            _reject_during_attribution("reactivate", dim_id, entry)
+            return
+        store.set_dimension_active(dim_id, True)
     _audit("dimension_reactivate", dimension_id=dim_id, entry=entry,
            counts=f"{_counts(dim)}->0/0")
     rprint(f"✓ 已复活维度 {dim_id}，计数已重置")
@@ -294,23 +332,27 @@ def cmd_delete(store, chroma, args: list[str], input_fn, entry: str) -> None:
     if confirm_id is None or confirm_id.strip() != str(dim_id):
         rprint(MSG_GIVE_UP)
         return
-    adjustments = store.delete_dimension(dim_id)
-    # 清理链故障包容：PG 删除已提交不回滚，Chroma 清理失败只告警——
-    # 异常绝不穿透模式主循环（fix F-15）；残留留待后续独立的扫库清理。
-    try:
-        purge_dimension_vectors(store, chroma, dim_id)
-    except Exception as exc:
-        logger.warning(
-            "Dimension deleted but vector purge failed",
-            extra={
-                "event": "dimension.purge_failed",
-                "details": {"dimension_id": dim_id, "error": repr(exc)},
-            },
-        )
-        rprint(
-            f"[yellow]维度 {dim_id} 已删除，但向量清理失败（{exc}）；"
-            f"Chroma 可能残留该维度素材。[/yellow]"
-        )
+    with _mutation_guard(store) as ok:
+        if not ok:
+            _reject_during_attribution("delete", dim_id, entry)
+            return
+        adjustments = store.delete_dimension(dim_id)
+        # 清理链故障包容：PG 删除已提交不回滚，Chroma 清理失败只告警——
+        # 异常绝不穿透模式主循环（fix F-15）；残留留待后续独立的扫库清理。
+        try:
+            purge_dimension_vectors(store, chroma, dim_id)
+        except Exception as exc:
+            logger.warning(
+                "Dimension deleted but vector purge failed",
+                extra={
+                    "event": "dimension.purge_failed",
+                    "details": {"dimension_id": dim_id, "error": repr(exc)},
+                },
+            )
+            rprint(
+                f"[yellow]维度 {dim_id} 已删除，但向量清理失败（{exc}）；"
+                f"Chroma 可能残留该维度素材。[/yellow]"
+            )
     _audit("dimension_delete", dimension_id=dim_id, entry=entry,
            description=dim.description, counts=_counts(dim),
            adjustments=adjustments)

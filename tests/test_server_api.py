@@ -1,10 +1,11 @@
 """Chat HTTP API 端点测试（chat-http-api 计划 §3/§5/§10）。
 
-TestClient + create_app(graph=..., pg=...) 注入 FakeLLM/真实 pgembed：
+TestClient + create_app(graph=...) 注入 FakeLLM/真实 pgembed：
 断言响应形状（reply/references/events）、错误码全集、关会话后 PG 最终状态。
 契约样例与 doc/chat-http-api.md §3 对齐（机器消费格式 = 稳定契约，精确锁定）。
 """
 
+import threading
 from unittest.mock import MagicMock
 
 import pytest
@@ -29,7 +30,7 @@ def api(fake_llm, pg, chroma_store):
         llm=fake_llm,
         enable_web_search=False,
     )
-    app = create_app(graph=graph, pg=pg)
+    app = create_app(graph=graph)
     return TestClient(app), graph, pg
 
 
@@ -147,7 +148,7 @@ def test_include_events_reflects_logger_level(fake_llm, pg, chroma_store, monkey
         llm=fake_llm,
         enable_web_search=False,
     )
-    client = TestClient(create_app(graph=graph, pg=pg))
+    client = TestClient(create_app(graph=graph))
     sid = client.post("/sessions", json={}).json()["session_id"]
 
     r = client.post(
@@ -234,6 +235,38 @@ def test_offline_reuses_runtime_engine_without_rebuilding(monkeypatch):
     assert captured["engine"] is sentinel_engine
     assert captured["source"] == "http"
     assert engine_ctor.call_count == 0
+
+
+def test_lifespan_starts_and_stops_scheduler(monkeypatch):
+    # 调度器在 lifespan startup 启动、shutdown 停止（与工厂调用解耦，
+    # 工厂被调用但 app 未 serve 时不启动调度器；TestClient 须用 with 才跑 lifespan）。
+    fake_graph = MagicMock(name="graph")
+    fake_graph.pg.dsn = "postgresql://fake"
+    stop_event = threading.Event()
+    started: list[bool] = []
+
+    class FakeScheduler:
+        def start(self):
+            started.append(True)
+
+        def stop(self):
+            stop_event.set()
+
+    runtime = Runtime(
+        graph=fake_graph,
+        pg=MagicMock(name="pg"),
+        offline_engine=MagicMock(name="offline_engine"),
+        scheduler=FakeScheduler(),
+        startup_warnings=[],
+    )
+    monkeypatch.setattr(server_app, "build_runtime", lambda: runtime)
+
+    app = server_app.create_app()
+    assert started == []  # 工厂阶段不启动
+    with TestClient(app) as client:
+        assert client.get("/health").status_code == 200
+        assert started == [True]  # lifespan startup 已启动
+    assert stop_event.is_set()  # shutdown 段已停止
 
 
 def test_message_to_missing_or_closed_session(api):

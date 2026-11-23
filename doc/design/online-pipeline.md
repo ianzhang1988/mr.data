@@ -145,7 +145,7 @@ context 材料从 system 拆到 assistant 消息（XML 标签分类），system 
 | filter_memory_docs | 整份 prompt 超 `memory_relevance_filter_max_tokens` | 按条数等比压缩每条展示文本（源 doc 不动）+ `retrieve.memory_filter_prompt_truncated` | 记忆片 ≤512 token（写入侧 embedding_max_tokens 不变量），32K 预算正常不触发；等比压缩保证每片都有最小展示 |
 | assemble 生成 | 结构化输出失败 | 纯文本 chat 回退（无引用块） | 回复优先于可解释性 |
 | assemble 生成 | 纯文本也失败 | 静态兜底文案，当轮照常落库 | 用户看到次优回复 > 无回复 |
-| assemble 压缩 | LLM 压缩失败 | 硬截断 | 预算铁律不可破 |
+| assemble 压缩 | LLM 压缩失败 / 压缩结果超发 | 硬截断到位（token 回验） | 预算铁律不可破：无论成功或失败，分段结果 token ≤ 目标，分段之和 ≤ 预算 ⇒ 总量必然 ≤ 预算 |
 | log_dialogue | PG 事务失败 | **整轮回滚，异常穿透到 chat()**；REPL 捕获后 continue | 对话数据写入不可静默（D-80）；`_log_dialogue` 失败 = user/assistant/ refs 任何一步失败 |
 | log_dialogue | 单 web 记忆片写失败 | 跳过该片继续其余 | Chroma 侧故障隔离 |
 

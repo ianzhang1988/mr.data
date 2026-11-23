@@ -7,6 +7,7 @@ from typing import Optional
 
 import typer
 from rich import print as rprint
+from rich.markup import escape
 from rich.prompt import Prompt
 
 from mr_data.config import settings
@@ -73,7 +74,7 @@ def dimension_edit(
     try:
         pg.update_dimension_description(dimension_id, description.strip())
     except ValueError as exc:
-        rprint(f"[red]{exc}[/red]")
+        rprint(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(1)
     logger.info(
         "dimension_edit",
@@ -131,7 +132,7 @@ def _ask_session_rating(pg: PostgresStore, session_id: str) -> None:
         if score not in (-2, -1, 0, 1, 2):
             raise ValueError(score_str)
     except ValueError:
-        rprint(f"[yellow]无效评分 {score_str!r}，已跳过记录。[/yellow]")
+        rprint(f"[yellow]无效评分 {escape(score_str)!r}，已跳过记录。[/yellow]")
         logger.warning(
             "Invalid session rating input, skipped",
             extra={
@@ -147,7 +148,9 @@ def _ask_session_rating(pg: PostgresStore, session_id: str) -> None:
 
 def _print_chat_help(pg: PostgresStore) -> None:
     current = pg.get_current_user_identity()
-    current_text = f"{current.name}（{current.role}）" if current else "未设置"
+    current_text = (
+        f"{escape(current.name)}（{escape(current.role)}）" if current else "未设置"
+    )
     rprint("""
 [bold]mr.data chat 交互命令[/bold]
   /help, /?      显示本帮助信息
@@ -319,21 +322,14 @@ def chat(
                         "details": {"error": str(exc)},
                     },
                 )
-                rprint(f"[red]本轮对话出错：{exc}[/red]\n")
+                rprint(f"[red]本轮对话出错：{escape(str(exc))}[/red]\n")
                 continue
-            rprint(f"[bold cyan]mr.data:[/bold cyan] {result.text}\n")
-            if show_references and result.blocks:
-                import json
-
-                rprint("[dim]回复块与引用：[/dim]")
-                rprint(
-                    json.dumps(
-                        [block.model_dump() for block in result.blocks],
-                        ensure_ascii=False,
-                        indent=2,
-                    )
-                )
-                rprint()
+            rprint(f"[bold cyan]mr.data:[/bold cyan] {escape(result.text)}\n")
+            if show_references and result.references:
+                rprint("[dim]引用：[/dim]")
+                for ref in result.references:
+                    line = f"[{ref.source_type}] {ref.summary} — {ref.id}"
+                    rprint(f"  {escape(line)}")
 
     finally:
         try:
@@ -472,9 +468,9 @@ def identity_list() -> None:
         if identity.is_protected:
             markers.append("[yellow]protected[/yellow]")
         marker_text = f" ({', '.join(markers)})" if markers else ""
-        rprint(f"[bold]{identity.id}[/bold]: {identity.name}{marker_text}")
-        rprint(f"  role: {identity.role}")
-        rprint(f"  description: {identity.description}")
+        rprint(f"[bold]{identity.id}[/bold]: {escape(identity.name)}{marker_text}")
+        rprint(f"  role: {escape(identity.role)}")
+        rprint(f"  description: {escape(identity.description)}")
 
 
 @identity_app.command("add")
@@ -490,9 +486,9 @@ def identity_add(
     pg.seed()
     try:
         identity_id = pg.insert_user_identity(name, role, description, is_default=default)
-        rprint(f"[green]Added identity '{name}' with id {identity_id}.[/green]")
+        rprint(f"[green]Added identity '{escape(name)}' with id {identity_id}.[/green]")
     except Exception as exc:
-        rprint(f"[red]Failed to add identity: {exc}[/red]")
+        rprint(f"[red]Failed to add identity: {escape(str(exc))}[/red]")
         raise typer.Exit(1)
 
 
@@ -505,9 +501,9 @@ def identity_select(
     pg.init_schema()
     pg.seed()
     if pg.set_default_user_identity(id_or_name):
-        rprint(f"[green]Set '{id_or_name}' as default identity.[/green]")
+        rprint(f"[green]Set '{escape(id_or_name)}' as default identity.[/green]")
     else:
-        rprint(f"[red]Identity '{id_or_name}' not found.[/red]")
+        rprint(f"[red]Identity '{escape(id_or_name)}' not found.[/red]")
         raise typer.Exit(1)
 
 
@@ -524,7 +520,7 @@ def identity_edit(
     pg.seed()
     identity = pg.get_user_identity(id_or_name)
     if identity is None:
-        rprint(f"[red]Identity '{id_or_name}' not found.[/red]")
+        rprint(f"[red]Identity '{escape(id_or_name)}' not found.[/red]")
         raise typer.Exit(1)
     if identity.is_protected:
         if name is not None or role is not None:
@@ -534,9 +530,9 @@ def identity_edit(
         rprint("[yellow]No changes provided.[/yellow]")
         return
     if pg.update_user_identity(id_or_name, name=name, role=role, description=description):
-        rprint(f"[green]Updated identity '{id_or_name}'.[/green]")
+        rprint(f"[green]Updated identity '{escape(id_or_name)}'.[/green]")
     else:
-        rprint(f"[red]Failed to update identity '{id_or_name}'.[/red]")
+        rprint(f"[red]Failed to update identity '{escape(id_or_name)}'.[/red]")
         raise typer.Exit(1)
 
 
@@ -551,10 +547,10 @@ def identity_delete(
     pg.seed()
     identity = pg.get_user_identity(id_or_name)
     if identity is None:
-        rprint(f"[red]Identity '{id_or_name}' not found.[/red]")
+        rprint(f"[red]Identity '{escape(id_or_name)}' not found.[/red]")
         raise typer.Exit(1)
     if identity.is_protected:
-        rprint(f"[red]Cannot delete protected identity '{identity.name}'.[/red]")
+        rprint(f"[red]Cannot delete protected identity '{escape(identity.name)}'.[/red]")
         raise typer.Exit(1)
     if not force:
         confirm = typer.confirm(f"Delete identity '{identity.name}'?")
@@ -563,12 +559,12 @@ def identity_delete(
             raise typer.Exit(0)
     try:
         if pg.delete_user_identity(id_or_name):
-            rprint(f"[green]Deleted identity '{identity.name}'.[/green]")
+            rprint(f"[green]Deleted identity '{escape(identity.name)}'.[/green]")
         else:
-            rprint(f"[red]Failed to delete identity '{id_or_name}'.[/red]")
+            rprint(f"[red]Failed to delete identity '{escape(id_or_name)}'.[/red]")
             raise typer.Exit(1)
     except ValueError as exc:
-        rprint(f"[red]{exc}[/red]")
+        rprint(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(1)
 
 

@@ -12,9 +12,14 @@ runner = CliRunner()
 
 
 class _FakeChatResult:
-    def __init__(self, text: str = "ok"):
+    def __init__(self, text: str = "ok", references: list | None = None):
         self.text = text
         self.blocks = []
+        self._references = references or []
+
+    @property
+    def references(self):
+        return self._references
 
 
 def _sequential_prompt(inputs: list[str]):
@@ -96,6 +101,56 @@ def test_chat_turn_exception_continues_and_closes_session(monkeypatch):
     assert chat_calls == ["hi", "again"]
     assert "本轮对话出错" in result.output
     assert closed == ["sess-1"]
+
+
+def test_chat_turn_exception_with_markup_escaped_and_loop_continues(monkeypatch):
+    """改进 D.20：异常消息含 rich 标签时只 escape 插值，输出保留字面 '[red]'，
+    主循环不因渲染异常被击穿（后续输入照常处理）。"""
+    chat_calls = []
+
+    class FakeGraph(_FakeDialogueGraph):
+        def chat(self, session_id: str, user_input: str):
+            chat_calls.append(user_input)
+            raise RuntimeError("LLM 挂了 [red]")
+
+    monkeypatch.setattr("mr_data.runtime.DialogueGraph", FakeGraph)
+    monkeypatch.setattr("mr_data.runtime.PostgresStore", _FakePostgresStore)
+    monkeypatch.setattr(
+        "mr_data.cli.Prompt.ask",
+        _sequential_prompt(["hi", "/exit", ""]),
+    )
+
+    result = runner.invoke(app, ["chat"])
+
+    assert result.exit_code == 0
+    assert "本轮对话出错" in result.output  # 标签骨架与纯文本断言不破
+    assert "[red]" in result.output  # 字面标签保留（插值被 escape）
+    assert chat_calls == ["hi"]  # 出错一轮后循环仍活到 /exit
+
+
+def test_chat_show_references_rendering(monkeypatch):
+    """改进 D.20：--show-references 渲染 references 摘要列表，
+    不再 json.dumps 打印 blocks。"""
+    refs = [
+        SimpleNamespace(id="doc-1", source_type="web", summary="网页摘要"),
+    ]
+
+    class FakeGraph(_FakeDialogueGraph):
+        def chat(self, session_id: str, user_input: str):
+            return _FakeChatResult(f"reply-to-{user_input}", references=refs)
+
+    monkeypatch.setattr("mr_data.runtime.DialogueGraph", FakeGraph)
+    monkeypatch.setattr("mr_data.runtime.PostgresStore", _FakePostgresStore)
+    monkeypatch.setattr(
+        "mr_data.cli.Prompt.ask",
+        _sequential_prompt(["hi", "/exit", ""]),
+    )
+
+    result = runner.invoke(app, ["chat", "--show-references"])
+
+    assert result.exit_code == 0
+    assert "[web] 网页摘要 — doc-1" in result.output
+    assert '"references":' not in result.output  # json.dumps 痕迹已移除
 
 
 def test_chat_rating_failure_still_closes_session(monkeypatch):

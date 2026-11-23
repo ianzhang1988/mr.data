@@ -144,3 +144,18 @@ def test_chat_help_output(pg, capsys):
     assert "/bye" in output
     assert "identity list" in output
     assert "当前用户身份" in output
+
+
+def test_chat_help_escapes_identity_markup(pg, capsys):
+    """改进 D.20：身份名含 rich 标签时帮助信息输出字面标签，不炸不串样式。"""
+    from mr_data.cli import _print_chat_help
+
+    pg.insert_user_identity(
+        name="Hacker[red]",
+        role="测试",
+        description="desc",
+        is_default=True,
+    )
+    _print_chat_help(pg)
+    output = capsys.readouterr().out
+    assert "Hacker[red]" in output

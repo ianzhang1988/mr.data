@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from typing import Iterator
 
 from rich import print as rprint
+from rich.markup import escape
 from rich.prompt import Prompt
 from rich.live import Live
 
@@ -69,7 +70,7 @@ def _dim_line(dim: PersonalityDimension, desc_width: int) -> str:
     desc = dim.description
     if len(desc) > desc_width:
         desc = desc[: desc_width - 1] + "…"
-    return f"{dim.id:<4} {'yes' if dim.core else 'no':<5} {_status(dim):<7} {_counts(dim):<6} {desc}"
+    return f"{dim.id:<4} {'yes' if dim.core else 'no':<5} {_status(dim):<7} {_counts(dim):<6} {escape(desc)}"
 
 
 def _desc_width() -> int:
@@ -197,7 +198,7 @@ def cmd_edit(store, args: list[str], input_fn, entry: str) -> None:
             return
         rprint("可编辑的非 core 维度：")
         for idx, d in enumerate(candidates, 1):
-            rprint(f"{idx}. id={d.id} {d.description}（{_status(d)}，{_counts(d)}）")
+            rprint(f"{idx}. id={d.id} {escape(d.description)}（{_status(d)}，{_counts(d)}）")
         pick = input_fn("输入序号（回车放弃）：")
         if not pick or not pick.strip():
             rprint(MSG_GIVE_UP)
@@ -226,7 +227,7 @@ def cmd_edit(store, args: list[str], input_fn, entry: str) -> None:
     if dim.core:
         rprint(MSG_CORE_PROTECTED)
         return
-    rprint(f"当前描述：{dim.description}")
+    rprint(f"当前描述：{escape(dim.description)}")
     new_desc = input_fn("新描述（回车放弃）：")
     if not new_desc or not new_desc.strip():
         rprint(MSG_GIVE_UP)
@@ -257,7 +258,7 @@ def cmd_deactivate(store, args: list[str], input_fn, entry: str) -> None:
     if not dim.active:
         rprint(MSG_ALREADY_OFF.format(id=dim_id))
         return
-    rprint(f"维度 {dim_id}：{dim.description}（active，{_counts(dim)}）")
+    rprint(f"维度 {dim_id}：{escape(dim.description)}（active，{_counts(dim)}）")
     rprint("停用后该维度不再进入在线/离线活跃维度集，行与计数保留。")
     if not _confirm("确认停用？", input_fn):
         rprint(MSG_GIVE_UP)
@@ -285,7 +286,7 @@ def cmd_reactivate(store, args: list[str], input_fn, entry: str) -> None:
     if dim.active:
         rprint(MSG_ALREADY_ACTIVE.format(id=dim_id))
         return
-    rprint(f"维度 {dim_id}：{dim.description}（OFF，{_counts(dim)}）")
+    rprint(f"维度 {dim_id}：{escape(dim.description)}（OFF，{_counts(dim)}）")
     rprint(f"复活将清零计数（{_counts(dim)} → 0/0），该维度重新开始生命周期。")
     if not _confirm("确认复活？", input_fn):
         rprint(MSG_GIVE_UP)
@@ -320,7 +321,7 @@ def cmd_delete(store, chroma, args: list[str], input_fn, entry: str) -> None:
     ref_count = counts["ref_count"]
     adjustment_count = counts["adjustment_count"]
     chroma_count = len(chroma.get_personality_event_ids_by_dimension(dim_id))
-    rprint(f"维度 {dim_id}：{dim.description}（OFF，{_counts(dim)}）")
+    rprint(f"维度 {dim_id}：{escape(dim.description)}（OFF，{_counts(dim)}）")
     rprint(
         f"将删除该维度并清理：PG 引用 {ref_count + adjustment_count} 条、"
         f"Chroma 残留约 {chroma_count} 条。此操作不可恢复。"
@@ -350,7 +351,7 @@ def cmd_delete(store, chroma, args: list[str], input_fn, entry: str) -> None:
                 },
             )
             rprint(
-                f"[yellow]维度 {dim_id} 已删除，但向量清理失败（{exc}）；"
+                f"[yellow]维度 {dim_id} 已删除，但向量清理失败（{escape(str(exc))}）；"
                 f"Chroma 可能残留该维度素材。[/yellow]"
             )
     _audit("dimension_delete", dimension_id=dim_id, entry=entry,

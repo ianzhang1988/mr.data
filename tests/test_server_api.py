@@ -371,6 +371,17 @@ def test_close_invalid_rating_rejected_and_session_stays_active(api, payload):
     assert pg.get_session(sid).status == "active"
 
 
+def test_close_rating_non_integer_score_rejected_422(api):
+    """改进 D.20：score 用 StrictInt 后 pydantic v2 不再把 true 收编为 1，
+    解析层 422 invalid_request，会话仍 active（可修正后重试）。"""
+    client, _, pg = api
+    sid = client.post("/sessions", json={}).json()["session_id"]
+    r = client.post(f"/sessions/{sid}/close", json={"rating": {"score": True}})
+    assert r.status_code == 422
+    assert _error_code(r) == "invalid_request"
+    assert pg.get_session(sid).status == "active"
+
+
 def test_close_rating_write_failure_keeps_session_active(api):
     client, _, pg = api
     sid = client.post("/sessions", json={}).json()["session_id"]

@@ -52,6 +52,22 @@ def build_messages(fitted: list[tuple[PromptSection, str]]) -> list[dict]:
     return messages
 
 
+def _truncate_head_to_token_budget(text: str, budget_tokens: int) -> str:
+    """纯头部截 text 至 budget_tokens 内：中文 ~2 字/token 估切口，真实计数
+
+    超发则砍半递减兜底。预算内原文直出（D.19：压缩失败的硬保证路径）。
+    """
+    if budget_tokens <= 0:
+        return ""
+    counter = TokenCounter()
+    if counter.count(text) <= budget_tokens:
+        return text
+    cut = text[: budget_tokens * 2]
+    while cut and counter.count(cut) > budget_tokens:
+        cut = cut[: len(cut) // 2]
+    return cut
+
+
 class PromptAssembler:
     def __init__(self, llm):
         self.llm = llm
@@ -132,7 +148,11 @@ class PromptAssembler:
         return fitted
 
     def _compress_text(self, text: str, target_tokens: int) -> str:
-        """Use LLM to compress text to roughly target_tokens; fallback to hard truncation."""
+        """Use LLM to compress text to target_tokens; hard-guarantee fallback (D.19).
+
+        硬保证：无论 LLM 成功或失败，返回结果的 token 数 ≤ target_tokens，
+        因而 fit_sections 各分段之和 ≤ 预算 ⇒ 总量必然 ≤ 预算。
+        """
         counter = TokenCounter()
         if counter.count(text) <= target_tokens:
             return text
@@ -154,9 +174,8 @@ class PromptAssembler:
                     },
                 },
             )
-            compressed = text
-        # Ensure the result does not exceed the target by too much.
-        max_chars = max(target_tokens * 4, 100)
-        if len(compressed) > max_chars:
-            compressed = compressed[:max_chars]
+            compressed = _truncate_head_to_token_budget(text, target_tokens)
+        # Hard guarantee: the compressed result must fit the token budget.
+        if counter.count(compressed) > target_tokens:
+            compressed = _truncate_head_to_token_budget(compressed, target_tokens)
         return compressed

@@ -16,7 +16,7 @@ from typing import Optional
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictInt
 
 from mr_data.logging import get_logger
 from mr_data.models.personality import Session
@@ -59,7 +59,9 @@ class MessageRequest(BaseModel):
 
 
 class RatingPayload(BaseModel):
-    score: Optional[int] = None
+    # StrictInt：pydantic v2 默认宽松把 true 收编为 1 混过取值校验，
+    # 评分契约只接受真正的整数（改进 D.20）。
+    score: Optional[StrictInt] = None
     comment: Optional[str] = None
 
 

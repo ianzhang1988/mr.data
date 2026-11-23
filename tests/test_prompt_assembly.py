@@ -187,3 +187,39 @@ def test_must_keep_overage_omits_adjustable_with_log(caplog, monkeypatch):
     assert [r.details["section"] for r in omitted] == ["low"]
     assert omitted[0].details["target_tokens"] == 0
     assert omitted[0].details["original_tokens"] == counter.count(low_text)
+
+
+class OvershootingFakeLLM:
+    """chat 返回远超目标的超长文本（LLM 压缩结果超发场景，D.19）。"""
+
+    def chat(self, system, user, temperature=0.0):
+        return "超长压缩结果" * 5000
+
+
+class FailingFakeLLM:
+    """chat 抛异常（LLM 压缩失败场景，D.19）。"""
+
+    def chat(self, system, user, temperature=0.0):
+        raise RuntimeError("llm unavailable")
+
+
+def test_compress_result_overshoot_hard_truncated_to_target():
+    """LLM 压缩结果超发时，输出被 token 回验硬截到 target 以内（D.19）。"""
+    asm = PromptAssembler(OvershootingFakeLLM())
+    target = 50
+    text = "原始内容" * 500
+    result = asm._compress_text(text, target)
+    assert TokenCounter().count(result) <= target
+
+
+def test_compress_llm_failure_hard_truncates_head_not_original():
+    """LLM 压缩失败时，返回按 target 硬截的头部（token ≤ target、prefix 自原文），
+    而非原文全长（D.19）。"""
+    asm = PromptAssembler(FailingFakeLLM())
+    target = 50
+    text = "原文头部内容" * 500
+    result = asm._compress_text(text, target)
+    assert result != text
+    assert len(result) < len(text)
+    assert TokenCounter().count(result) <= target
+    assert text.startswith(result)

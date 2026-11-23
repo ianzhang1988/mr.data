@@ -6,12 +6,16 @@ All tests run fully offline: the OpenAI client is replaced with fakes and
 
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from openai import APIError
 from pydantic import BaseModel
 
 from mr_data.config import settings
 from mr_data.llm import LLMClient
 from mr_data.llm.client import _extract_json
+
+from conftest import capture_events, open_log_propagation
 
 
 class _SimpleResult(BaseModel):
@@ -20,6 +24,11 @@ class _SimpleResult(BaseModel):
 
 def _make_client() -> LLMClient:
     return LLMClient(base_url="http://fake", api_key="fake", model="fake")
+
+
+def _api_error(message: str) -> APIError:
+    request = httpx.Request("POST", "http://fake/v1/chat/completions")
+    return APIError(message, request=request, body=None)
 
 
 class _FakeParseCompletions:
@@ -46,10 +55,46 @@ class _FakeParseCompletions:
         return SimpleNamespace(choices=[SimpleNamespace(message=message)])
 
 
+class _FakeJsonObjectCompletions:
+    """Fake ``chat.completions`` endpoint（json_object 中间档）。
+
+    create 接收 response_format 参数（断言 ``{"type": "json_object"}`` 用），
+    可注入异常或返回可控 content。"""
+
+    def __init__(self, error: Exception | None = None, content: str = "{}"):
+        self.error = error
+        self.content = content
+        self.create_calls = 0
+        self.seen_response_formats: list = []
+
+    def create(self, **kwargs):
+        self.create_calls += 1
+        self.seen_response_formats.append(kwargs.get("response_format"))
+        if self.error is not None:
+            raise self.error
+        message = SimpleNamespace(content=self.content)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+
 def _inject_parse_api(client: LLMClient, completions: _FakeParseCompletions) -> None:
     client._client = SimpleNamespace(
         beta=SimpleNamespace(chat=SimpleNamespace(completions=completions))
     )
+
+
+def _inject_api(
+    client: LLMClient,
+    parse_completions: _FakeParseCompletions,
+    json_completions: _FakeJsonObjectCompletions | None = None,
+) -> _FakeJsonObjectCompletions:
+    """同时注入 beta（parse 档）与非 beta（json_object 档）两个 endpoint。"""
+    if json_completions is None:
+        json_completions = _FakeJsonObjectCompletions()
+    client._client = SimpleNamespace(
+        beta=SimpleNamespace(chat=SimpleNamespace(completions=parse_completions)),
+        chat=SimpleNamespace(completions=json_completions),
+    )
+    return json_completions
 
 
 # ---------------------------------------------------------------------------
@@ -128,15 +173,16 @@ def test_prompt_mode_merges_into_existing_system_message(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("parse_error", [None, RuntimeError("parse not supported")], ids=["success", "fallback"])
-def test_auto_mode_parse_and_caches(monkeypatch, parse_error):
-    """parse 成功直接消费 parsed；失败回退 prompt 并缓存不再支持。"""
+@pytest.mark.parametrize("parse_error", [None, _api_error("parse not supported")],
+                        ids=["success", "fallback"])
+def test_auto_mode_parse_tier_and_in_round_fallback(monkeypatch, parse_error):
+    """parse 成功直接消费 parsed；APIError 时本轮降级 json_object 并置 _parse_supported=False。"""
     monkeypatch.setattr(settings, "llm_structured_mode", "auto")
     client = _make_client()
     completions = _FakeParseCompletions(
         error=parse_error, content='{"value": 11}' if parse_error is None else "{}"
     )
-    _inject_parse_api(client, completions)
+    json_completions = _inject_api(client, completions, _FakeJsonObjectCompletions(content='{"value": 7}'))
 
     monkeypatch.setattr(
         client, "chat_with_messages", lambda messages, temperature=0.7: '{"value": 7}'
@@ -147,16 +193,120 @@ def test_auto_mode_parse_and_caches(monkeypatch, parse_error):
     if parse_error is None:
         assert result == {"value": 11}
         assert client._parse_supported is True
+        assert json_completions.create_calls == 0
     else:
         assert result == {"value": 7}
         assert client._parse_supported is False
-    assert completions.parse_calls == 1
+        # 本轮内不再重试 parse，直走 json_object。
+        assert completions.parse_calls == 1
+        assert json_completions.create_calls == 1
 
     if parse_error is not None:
-        # Second call must skip the parse endpoint entirely.
+        # 标记置 False 后同 client 后续调用跳过 parse（重置由 graph 层负责）。
         result = client.structured_chat([{"role": "user", "content": "x"}], _SimpleResult)
         assert result == {"value": 7}
         assert completions.parse_calls == 1
+        assert json_completions.create_calls == 2
+        # 模拟 graph.chat 每轮重探：重置后恢复 parse 档。
+        client._parse_supported = True
+        result = client.structured_chat([{"role": "user", "content": "x"}], _SimpleResult)
+        assert result == {"value": 7}
+        assert completions.parse_calls == 2
+
+
+def test_auto_mode_three_tier_chain(monkeypatch, caplog):
+    """parse 挂（APIError）→ json_object 挂（APIError）→ prompt 成；两次 fallback 事件各一。"""
+    monkeypatch.setattr(settings, "llm_structured_mode", "auto")
+    client = _make_client()
+    completions = _FakeParseCompletions(error=_api_error("no parse endpoint"))
+    json_completions = _inject_api(
+        client, completions, _FakeJsonObjectCompletions(error=_api_error("no json_object"))
+    )
+    open_log_propagation(caplog, monkeypatch, "mr_data.llm")
+
+    monkeypatch.setattr(
+        client, "chat_with_messages", lambda messages, temperature=0.7: '{"value": 7}'
+    )
+
+    result = client.structured_chat([{"role": "user", "content": "x"}], _SimpleResult)
+
+    assert result == {"value": 7}
+    assert completions.parse_calls == 1
+    assert json_completions.create_calls == 1
+    assert json_completions.seen_response_formats == [{"type": "json_object"}]
+    assert len(capture_events(caplog, "llm.structured_parse_fallback")) == 1
+    json_fallback = capture_events(caplog, "llm.structured_json_object_fallback")
+    assert len(json_fallback) == 1
+    assert json_fallback[0].details["response_format"] == "_SimpleResult"
+    assert "no json_object" in json_fallback[0].details["error"]
+
+
+def test_auto_mode_json_object_falls_to_prompt_on_invalid_json(monkeypatch, caplog):
+    """json_object 档返回结构校验挂的 content（ValidationError 属 ValueError 子类）→ prompt 兜底。"""
+    monkeypatch.setattr(settings, "llm_structured_mode", "auto")
+    client = _make_client()
+    completions = _FakeParseCompletions(error=_api_error("no parse endpoint"))
+    json_completions = _inject_api(
+        client, completions, _FakeJsonObjectCompletions(content="完全不是 JSON")
+    )
+    open_log_propagation(caplog, monkeypatch, "mr_data.llm")
+
+    monkeypatch.setattr(
+        client, "chat_with_messages", lambda messages, temperature=0.7: '{"value": 9}'
+    )
+
+    result = client.structured_chat([{"role": "user", "content": "x"}], _SimpleResult)
+
+    assert result == {"value": 9}
+    assert json_completions.create_calls == 1
+    assert len(capture_events(caplog, "llm.structured_json_object_fallback")) == 1
+
+
+def test_auto_mode_json_object_falls_to_prompt_on_schema_validation_error(monkeypatch, caplog):
+    """json_object 档返回合法 JSON 但 schema 校验失败（缺必填字段）→ prompt 兜底。"""
+    monkeypatch.setattr(settings, "llm_structured_mode", "auto")
+    client = _make_client()
+    completions = _FakeParseCompletions(error=_api_error("no parse endpoint"))
+    json_completions = _inject_api(client, completions, _FakeJsonObjectCompletions(content="{}"))
+
+    monkeypatch.setattr(
+        client, "chat_with_messages", lambda messages, temperature=0.7: '{"value": 3}'
+    )
+
+    result = client.structured_chat([{"role": "user", "content": "x"}], _SimpleResult)
+
+    assert result == {"value": 3}
+    assert json_completions.create_calls == 1
+
+
+def test_auto_mode_runtime_error_propagates_without_degrade(monkeypatch):
+    """收窄捕获：parse 档 fake 抛 RuntimeError → 直接穿透、不降级、不置 _parse_supported。"""
+    monkeypatch.setattr(settings, "llm_structured_mode", "auto")
+    client = _make_client()
+    completions = _FakeParseCompletions(error=RuntimeError("parse not supported"))
+    json_completions = _inject_api(client, completions, _FakeJsonObjectCompletions(content='{"value": 7}'))
+
+    with pytest.raises(RuntimeError):
+        client.structured_chat([{"role": "user", "content": "x"}], _SimpleResult)
+    assert completions.parse_calls == 1
+    assert json_completions.create_calls == 0
+    assert client._parse_supported is True
+
+
+def test_auto_mode_json_object_runtime_error_propagates(monkeypatch):
+    """收窄捕获：json_object 档 RuntimeError 同样穿透，不再降级 prompt。"""
+    monkeypatch.setattr(settings, "llm_structured_mode", "auto")
+    client = _make_client()
+    completions = _FakeParseCompletions(error=_api_error("no parse endpoint"))
+    _inject_api(client, completions, _FakeJsonObjectCompletions(error=RuntimeError("boom")))
+
+    monkeypatch.setattr(
+        client, "chat_with_messages", lambda messages, temperature=0.7: '{"value": 1}'
+    )
+
+    with pytest.raises(RuntimeError):
+        client.structured_chat([{"role": "user", "content": "x"}], _SimpleResult)
+    assert client._parse_supported is False  # parse 档 APIError 已降级，属本轮语义
 
 
 def test_parse_main_path_uses_message_parsed(monkeypatch):
@@ -194,7 +344,7 @@ def test_parse_falls_back_to_content_json_when_parsed_is_none(monkeypatch):
         return SimpleNamespace(choices=[SimpleNamespace(message=message)])
 
     completions.parse = parse_no_parsed
-    _inject_parse_api(client, completions)
+    _inject_api(client, completions)
 
     result = client.structured_chat([{"role": "user", "content": "x"}], _SimpleResult)
 
@@ -241,6 +391,3 @@ def test_parse_mode_raises_on_error(monkeypatch):
         client.structured_chat([{"role": "user", "content": "x"}], _SimpleResult)
     # No fallback caching in parse mode.
     assert client._parse_supported is True
-
-
-

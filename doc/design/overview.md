@@ -90,7 +90,7 @@ project_object.md 的 5 条原则保留原文，此处补充落实机制。
 3. **会话边界清晰**：活跃会话在线处理，已关闭会话离线复盘。
    落实：离线只处理 `status=closed` 且日志未处理的会话；在线 `_log_dialogue` 只写当前轮。
 4. **可配置与可降级**：核心功能尽量可开关，模型接口不支持时平滑降级。
-   落实：`llm_structured_mode=auto` parse 失败自动降级 schema-in-prompt；web 搜索多 provider 顺序降级；7 个开关型配置（web 搜索/文档过滤/记忆过滤/维度去重等）。
+   落实：`llm_structured_mode=auto` 三级降级链 parse → json_object → prompt（降级标记只管本轮，每轮 chat 入口重探）；web 搜索多 provider 顺序降级；7 个开关型配置（web 搜索/文档过滤/记忆过滤/维度去重等）。
 5. **原型优先**：先验证机制正确性，再考虑规模化和生产级替换。
    落实：pgembed 嵌入式 PG、单实例 Chroma、全表拉回 Python 过滤等简化实现均有意保留。
 

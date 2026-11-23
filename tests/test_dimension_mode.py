@@ -112,6 +112,16 @@ def test_list_off_filter(pg, capsys):
     assert pg.get_dimension(active_marker).description not in out
 
 
+def test_list_description_with_bracket_rendered_verbatim(pg, capsys):
+    """改进 D.20：描述含 '[' 时 /list 原样输出，不炸不吞文本。"""
+    desc = "含 [ 的维度描述"
+    dim_id = _noncore(pg, desc)
+    run_dimension_mode(pg, input_fn=_scripted(["/list", "/quit"]))
+    out = capsys.readouterr().out
+    assert desc in out
+    assert str(dim_id) in out
+
+
 # --- /edit ---
 
 def test_edit_with_id(pg):

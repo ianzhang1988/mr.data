@@ -1,8 +1,8 @@
 import json
 from typing import Optional
 
-from openai import OpenAI
-from pydantic import BaseModel
+from openai import APIError, OpenAI
+from pydantic import BaseModel, ValidationError
 
 from mr_data.config import settings
 from mr_data.logging import get_logger
@@ -52,6 +52,8 @@ class LLMClient:
         self.api_key = api_key or settings.llm_api_key
         self.model = model or settings.llm_model
         self._client: Optional[OpenAI] = None
+        # auto 档降级标记：本轮内 parse 失败后置 False 跳过 parse，
+        # 下一轮由 graph.chat 入口重置为 True 重新探测（非进程级永久缓存）。
         self._parse_supported = True
 
     @property
@@ -91,21 +93,24 @@ class LLMClient:
         Behavior depends on ``settings.llm_structured_mode``:
         - ``"parse"``: only use the structured-parse endpoint; errors propagate.
         - ``"prompt"``: skip parse and use the schema-in-prompt fallback directly.
-        - ``"auto"`` (default): try parse first; on any error log a warning and
-          fall back to the schema-in-prompt path, caching the failure so later
-          calls skip parse entirely.
+        - ``"auto"`` (default): three-tier ladder parse → json_object → prompt.
+          Tier failures only swallow ``openai.APIError`` and the F-31 path's
+          ``ValueError``/``ValidationError`` (``_extract_json`` /
+          ``model_validate``); anything else (e.g. ``RuntimeError``) propagates.
+          A parse failure sets ``_parse_supported = False`` for the rest of this
+          call only; the next chat round re-probes (reset at graph.chat entry).
         """
         mode = settings.llm_structured_mode
         if mode == "prompt":
             return self._structured_chat_via_prompt(messages, response_format, temperature)
-        if mode == "parse" or self._parse_supported:
+        if mode == "parse":
+            return self._structured_chat_via_parse(messages, response_format, temperature)
+        if self._parse_supported:
             try:
                 return self._structured_chat_via_parse(messages, response_format, temperature)
-            except Exception as exc:
-                if mode == "parse":
-                    raise
+            except (APIError, ValueError, ValidationError) as exc:
                 logger.warning(
-                    "Structured parse failed, falling back to schema-in-prompt mode",
+                    "Structured parse failed, falling back to json_object mode",
                     extra={
                         "event": "llm.structured_parse_fallback",
                         "details": {
@@ -115,6 +120,21 @@ class LLMClient:
                     },
                 )
                 self._parse_supported = False
+        try:
+            return self._structured_chat_via_json_object(
+                messages, response_format, temperature
+            )
+        except (APIError, ValueError, ValidationError) as exc:
+            logger.warning(
+                "Structured json_object failed, falling back to schema-in-prompt mode",
+                extra={
+                    "event": "llm.structured_json_object_fallback",
+                    "details": {
+                        "response_format": response_format.__name__,
+                        "error": str(exc),
+                    },
+                },
+            )
         return self._structured_chat_via_prompt(messages, response_format, temperature)
 
     def chat_structured(
@@ -148,6 +168,36 @@ class LLMClient:
             return message.parsed.model_dump()
         # 与 prompt 路径一致：剥 ```json 围栏等噪音后按 schema 校验（fix F-31）。
         data = _extract_json(message.content or "")
+        return response_format.model_validate(data).model_dump()
+
+    def _structured_chat_via_json_object(
+        self,
+        messages: list[dict],
+        response_format: type[BaseModel],
+        temperature: float,
+    ) -> dict:
+        """Middle tier: ``chat.completions.create`` with ``response_format=
+        {"type": "json_object"}``——服务端保底输出合法 JSON，结构靠 schema
+        描述拼进 system 消息约束。"""
+        schema = response_format.model_json_schema()
+        instruction = (
+            "请严格按照以下 JSON Schema 输出，只输出纯 JSON 对象：\n"
+            f"{json.dumps(schema, ensure_ascii=False, indent=2)}"
+        )
+        if messages and messages[0].get("role") == "system":
+            merged = [
+                {"role": "system", "content": f"{messages[0]['content']}\n\n{instruction}"},
+                *messages[1:],
+            ]
+        else:
+            merged = [{"role": "system", "content": instruction}, *messages]
+        resp = self.client.chat.completions.create(
+            model=self.model,
+            messages=merged,
+            response_format={"type": "json_object"},
+            temperature=temperature,
+        )
+        data = _extract_json(resp.choices[0].message.content or "")
         return response_format.model_validate(data).model_dump()
 
     def _structured_chat_via_prompt(

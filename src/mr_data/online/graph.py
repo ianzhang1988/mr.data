@@ -1037,6 +1037,8 @@ class DialogueGraph:
         if on_event is not None:
             tap = _EventTapHandler(session_id, on_event)
             self.logger.addHandler(tap)
+        # auto 档三级降级链每轮重探：重置 parse 支持标记（llm 侧只降级本轮）。
+        self.llm._parse_supported = True
         try:
             self.logger.info(
                 "Chat turn started",

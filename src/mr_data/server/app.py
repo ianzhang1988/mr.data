@@ -120,6 +120,19 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        # 崩溃遗留清扫（改进 C.11）：server 无会话游标，启动时库里残留的
+        # active 即上进程残骸，统一置 closed 进入归因候选；注入路径与默认
+        # 路径同此一处。永不抛出——PG 抖动不该阻止 serve。
+        try:
+            graph.pg.close_active_sessions()
+        except Exception as exc:
+            logger.warning(
+                "Failed to clean up leftover active sessions",
+                extra={
+                    "event": "server.session_cleanup_failed",
+                    "details": {"error": str(exc)},
+                },
+            )
         if start_scheduler and runtime is not None and runtime.scheduler is not None:
             runtime.start()
         yield

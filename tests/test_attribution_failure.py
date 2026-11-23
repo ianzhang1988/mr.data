@@ -139,8 +139,7 @@ def test_dead_letter_logs_split_and_transcript_counts(
     fake_llm, pg, chroma_store, temp_log_dir, test_session_id, monkeypatch, caplog
 ):
     """拆批与死信可见性（截断调查改进项 B2，改进 82）：死信只落葬本批实际
-    进过 transcript 的分片，不连坐 limit 之外从未取过的日志；
-    never_in_transcript 字段保留（日志 schema 稳定）但分片级落葬后恒为 0。"""
+    进过 transcript 的分片，不连坐 limit 之外从未取过的日志。"""
     _setup_closed_session(pg, test_session_id)  # 2 条日志
     monkeypatch.setattr(settings, "offline_max_attribution_attempts", 2)
     monkeypatch.setattr(settings, "offline_max_session_logs", 1)  # 每批只取 1 条 → 拆批
@@ -177,7 +176,6 @@ def test_dead_letter_logs_split_and_transcript_counts(
     # 分片级落葬：仅本批进过 transcript 的 1 条；从未取过的日志不被集体置已处理。
     assert details["marked_dialogues"] == 1
     assert details["in_transcript"] == 1
-    assert details["never_in_transcript"] == 0
 
     # 剩余 1 条在第 3 次 run 才被取出；attempts 已超阈值（会话级计数），
     # 失败后即时落葬——分片隔离不连坐，但每个分片终被独立安葬。
@@ -187,4 +185,47 @@ def test_dead_letter_logs_split_and_transcript_counts(
     dead = capture_events(caplog, "offline.session_dead_lettered")
     assert len(dead) == 2
     assert dead[1].details["marked_dialogues"] == 1
-    assert dead[1].details["never_in_transcript"] == 0
+
+
+def test_failed_sessions_counts_llm_and_apply_failures(
+    fake_llm, pg, chroma_store, temp_log_dir, test_session_id, monkeypatch, caplog
+):
+    """failed_sessions 口径：一轮 run 内 LLM 失败与 apply 失败各计 1。"""
+    # 两个会话用不同内容，prompt 里可区分（prompt 不含 session_id）
+    llm_session = f"{test_session_id}-llm"
+    apply_session = f"{test_session_id}-apply"
+    for session_id, content in ((llm_session, "LLM失败会话"), (apply_session, "apply失败会话")):
+        pg.create_session(session_id)
+        pg.insert_dialogue(DialogueLog(session_id=session_id, role="user", content=content))
+        pg.insert_dialogue(
+            DialogueLog(session_id=session_id, role="assistant", content=f"{content}回复")
+        )
+        pg.close_session(session_id)
+
+    # LLM 失败会话：chat_structured 抛错 → _attribute_session 返回 None
+    real_chat = fake_llm.chat_structured
+
+    def _flaky_structured_chat(system_prompt, user_prompt, response_format, temperature=0.2):
+        if "LLM失败会话" in str(user_prompt):
+            raise RuntimeError("LLM 服务不可用")
+        return real_chat(system_prompt, user_prompt, response_format, temperature)
+
+    monkeypatch.setattr(fake_llm, "chat_structured", _flaky_structured_chat)
+
+    # apply 失败会话：_apply 中途崩溃（参照 test_attribution_transaction 构造）
+    def _failing_insert_adjustment(adj):
+        raise RuntimeError("模拟 _apply 中途崩溃")
+
+    monkeypatch.setattr(pg, "insert_adjustment", _failing_insert_adjustment)
+
+    engine = _make_engine(pg, chroma_store, fake_llm)
+    open_log_propagation(caplog, monkeypatch, "mr_data.offline")
+    caplog.set_level(logging.INFO, logger="mr_data.offline")
+
+    engine.run()
+
+    assert capture_events(caplog, "offline.session_failed")
+    assert capture_events(caplog, "offline.apply_failed")
+    completed = capture_events(caplog, "offline.completed")
+    assert len(completed) == 1
+    assert completed[0].details["failed_sessions"] == 2

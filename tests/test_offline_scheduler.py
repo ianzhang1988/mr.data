@@ -335,6 +335,12 @@ class _FakePostgresStore:
     def create_session(self, session_id=None) -> str:
         return session_id or "sess-1"
 
+    def list_active_sessions(self):
+        return []
+
+    def close_active_sessions(self, except_id=None) -> int:
+        return 0
+
     def close_session(self, session_id: str) -> None:
         pass
 

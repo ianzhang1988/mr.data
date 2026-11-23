@@ -118,13 +118,6 @@ def _newsession_offline_run(engine, dsn: str) -> None:
         )
 
 
-def _ensure_session(pg: PostgresStore, session_id: Optional[str]) -> str:
-    if session_id:
-        pg.create_session(session_id)
-        return session_id
-    return pg.create_session()
-
-
 def _ask_session_rating(pg: PostgresStore, session_id: str) -> None:
     """会话关闭前询问一次整体评分（-2..2）与可选评论，空输入跳过。"""
     score_str = Prompt.ask(
@@ -172,7 +165,6 @@ def _print_chat_help(pg: PostgresStore) -> None:
   互斥（PG advisory lock），执行期间不阻塞对话。
 
 [bold]启动选项[/bold]
-  --session-id TEXT    指定会话 ID
   --web-search / --no-web-search  是否启用网络搜索 RAG
   --show-references / --hide-references  是否在回复后显示参考来源
 
@@ -196,7 +188,6 @@ def _print_chat_help(pg: PostgresStore) -> None:
 
 @app.command()
 def chat(
-    session_id: str = typer.Option(None, "--session-id", help="Session ID for the conversation"),
     web_search: bool = typer.Option(settings.enable_web_search, "--web-search/--no-web-search", help="Enable web search RAG"),
     show_references: bool = typer.Option(settings.show_references, "--show-references/--hide-references", help="Show reference sources after each reply"),
 ) -> None:
@@ -217,7 +208,28 @@ def chat(
             f"下次触发: {scheduler.next_fire().strftime('%Y-%m-%d %H:%M:%S %Z')}）[/dim]"
         )
 
-    current_session_id = _ensure_session(pg, session_id)
+    # 崩溃恢复（改进 C.11）：正常退出 finally 必关会话，库里残留 active 即
+    # 上进程崩溃遗留——续用最新一个（直接复用 id，不走 create_session：其
+    # ON CONFLICT 复活路径会重置评分/closed_at），其余置 closed 进入归因候选。
+    actives = pg.list_active_sessions()
+    if actives:
+        current_session_id = actives[0].id
+        closed_n = pg.close_active_sessions(except_id=current_session_id)
+        if closed_n:
+            rprint(
+                f"[dim]续用会话 {current_session_id}；"
+                f"{closed_n} 个崩溃遗留会话已关闭，进入归因候选。[/dim]"
+            )
+        logger.info(
+            "Crash recovery: reused latest active session",
+            extra={
+                "event": "cli.session_recovered",
+                "session_id": current_session_id,
+                "details": {"closed_leftover": closed_n},
+            },
+        )
+    else:
+        current_session_id = pg.create_session()
     rprint(f"[dim]Session: {current_session_id}[/dim]")
     rprint("[dim]Type '/newsession' to start a new session, '/exit' or Ctrl+C to quit.[/dim]\n")
 

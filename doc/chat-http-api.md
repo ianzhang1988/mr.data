@@ -94,7 +94,7 @@ flowchart LR
 |---|---|---|---|
 | `session_id` | string | 否 | 指定会话 ID；省略则服务端生成 UUID |
 
-规则：指定 ID 已存在 → **409 `session_already_exists`**，不做静默复用/重置（`create_session` 的 ON CONFLICT 重置语义是 TUI `--session-id` 的交互特权；对机器驱动方，显式错误优于隐式状态重置）。
+规则：指定 ID 已存在 → **409 `session_already_exists`**，不做静默复用/重置（`create_session` 的 ON CONFLICT 重置语义仅保留在存储层，TUI 启动恢复已不走该路径——改进 C.11 移除了 `--session-id`；对机器驱动方，显式错误优于隐式状态重置）。
 
 **201 响应**：
 
@@ -256,6 +256,10 @@ flowchart LR
 
 ## 8. 与 chat TUI 的兼容
 
+> 前提：同一时刻只对一个库跑一个聊天端（TUI 或 server 二选一）。崩溃恢复语义
+> （§8.1 第 7 条、lifespan 启动清扫）以「上一个进程已退出」为判断依据，若两个
+> 聊天端并发操作同一库，active 会话可能属于仍在运行的另一端，误清扫/误续用。
+
 ### 8.1 cli.chat（TUI）可观察行为清单
 
 以下行为由 cli.chat 定义，是 TUI/HTTP 薄壳划分的准绳（§8.2）：
@@ -265,7 +269,8 @@ flowchart LR
 3. 评分流：会话关闭前询问一次整体评分（-2..2 + 可选评论），空输入跳过；非法输入警告后跳过（`cli.session_rating_invalid` 事件）；评分询问失败只记日志，仍继续关会话。
 4. `/newsession` 语义：评分 → close → create → 后台线程异步触发一轮离线归因（`guarded_offline_run`，与定时调度/手动 offline 互斥），退出时对在途归因线程 `join(timeout=5)`。
 5. 退出清理序：停调度器 → join 归因线程 → 评分 → close_session（各步失败独立记日志、互不阻断）。
-6. 启动选项：`--session-id`、`--web-search/--no-web-search`（默认 `settings.enable_web_search`）、`--show-references/--hide-references`（默认 `settings.show_references`）。
+6. 启动选项：`--web-search/--no-web-search`（默认 `settings.enable_web_search`）、`--show-references/--hide-references`（默认 `settings.show_references`）。
+7. 启动自动恢复（改进 C.11）：正常退出 finally 必关会话，库里残留 `active` 即上进程崩溃遗留。启动时续用最新的一个 active 会话（直接复用 id，不走 `create_session`——其 ON CONFLICT 复活路径会重置评分/closed_at），其余置 `closed`（不问评分）进入离线归因候选，并 rprint 一行提示；无残留时才 `create_session()` 开新会话。
 
 ### 8.2 通用层与薄壳划分
 
@@ -278,7 +283,7 @@ flowchart LR
 ### 8.3 装配边界：组件归属与告警接驳
 
 - **runtime.py 归属**：五个组件的构造与接线（`DialogueGraph`→`PostgresStore`+`init_schema()`+`seed()`→`AttributionEngine`→`OfflineScheduler`+`validate()`+`start()`/`stop()`）；调度器降级语义（cron 非法或初始化失败 → `scheduler=None`）。
-- **cli.chat 归属**：输入循环、slash 命令分派、评分询问、`run_threads`（/newsession 后台归因线程的创建与 `join(timeout=5)`）、`current_session_id` 游标、`finally` 中「评分 → close_session」序。
+- **cli.chat 归属**：输入循环、slash 命令分派、评分询问、`run_threads`（/newsession 后台归因线程的创建与 `join(timeout=5)`）、`current_session_id` 游标、`finally` 中「评分 → close_session」序、启动自动恢复（续用最新 active 会话、其余置 closed 不问评分；见 §8.1 第 7 条）。server 侧对称语义：lifespan startup 段清扫全部 active 会话（server 无会话游标，active 即上进程残骸），失败只记 `server.session_cleanup_failed` 警告、不阻止 serve。
 - **启动告警接驳**：cron 非法的告警文案逐字存放在 `Runtime.startup_warnings: list[str]`（`build_runtime()` 填充）——TUI 侧 cli.chat 逐条 `rprint` 原样输出；server 侧同一列表以结构化日志事件记录（`server.startup_warning`），不打控制台。
 - **一处刻意不对称**：调度器初始化失败（非 cron 非法）不进 `startup_warnings`——原 cli 对此只记日志、不 rprint，为守 §8.1「TUI 可见行为」不变而维持原样；server 侧可经 `offline.schedule_init_failed` 结构化日志事件获取同一信息。引擎构造失败与之同级拆分：独立记 `offline.engine_init_failed` 结构化日志事件（`offline_engine=None`，调度器同样不启用，不误报为 cron 非法）。
 

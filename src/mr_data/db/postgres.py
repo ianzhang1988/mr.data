@@ -557,6 +557,42 @@ class PostgresStore:
                 (session_id,),
             )
 
+    def list_active_sessions(self) -> list[Session]:
+        """全部 active 会话，created_at 最新在前；并列按 id 兜底保证确定性。"""
+        with self._cursor() as cur:
+            cur.execute(
+                """
+                SELECT * FROM sessions
+                WHERE status = 'active'
+                ORDER BY created_at DESC, id DESC
+                """
+            )
+            return [Session.model_validate(r) for r in cur.fetchall()]
+
+    def close_active_sessions(self, except_id: Optional[str] = None) -> int:
+        """全部 active 会话置 closed（except_id 非空时排除该行），返回关闭行数。
+        不碰 rating/rating_comment/attribution_attempts——崩溃遗留会话没有评分
+        语义，原样进入离线归因候选。"""
+        with self._cursor(commit=True) as cur:
+            if except_id:
+                cur.execute(
+                    """
+                    UPDATE sessions
+                    SET status = 'closed', closed_at = NOW()
+                    WHERE status = 'active' AND id <> %s
+                    """,
+                    (except_id,),
+                )
+            else:
+                cur.execute(
+                    """
+                    UPDATE sessions
+                    SET status = 'closed', closed_at = NOW()
+                    WHERE status = 'active'
+                    """
+                )
+            return cur.rowcount
+
     def get_session(self, session_id: str) -> Optional[Session]:
         with self._cursor() as cur:
             cur.execute("SELECT * FROM sessions WHERE id = %s", (session_id,))

@@ -152,6 +152,7 @@ class AttributionEngine:
                             "details": {"attempts": attempts},
                         },
                     )
+                failed_sessions += 1
                 continue
             try:
                 with self.pg.transaction():
@@ -209,7 +210,7 @@ class AttributionEngine:
 
         logs 为本批进过 transcript 的日志；attempts 仍是会话级：达阈值后
         后续每个分片失败一次即被即时落葬（调查文档 B 节已记录该边界）。
-        never_in_transcript 字段保留以稳日志 schema，分片级落葬后恒为 0。"""
+        """
         attempts = self.pg.increment_attribution_attempts(session_id)
         if attempts >= settings.offline_max_attribution_attempts:
             marked = self.pg.mark_dialogues_failed(
@@ -224,7 +225,6 @@ class AttributionEngine:
                         "attempts": attempts,
                         "marked_dialogues": marked,
                         "in_transcript": marked,
-                        "never_in_transcript": 0,
                     },
                 },
             )

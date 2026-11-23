@@ -46,6 +46,62 @@ def test_reactivate_session_resets_rating(pg_available, test_session_id):
     assert session.rating is None
     assert session.rating_comment is None
 
+def test_list_active_sessions_orders_latest_first(pg_available):
+    """改进 C.11：list_active_sessions 按 created_at 最新在前返回。"""
+    if not pg_available:
+        pytest.skip("PostgreSQL not available")
+
+    pg = PostgresStore()
+    pg.create_session("sess-a")
+    pg.create_session("sess-b")
+    with pg._cursor(commit=True) as cur:  # 保证 created_at 可区分
+        cur.execute(
+            "UPDATE sessions SET created_at = NOW() - interval '1 hour' WHERE id = %s",
+            ("sess-a",),
+        )
+
+    actives = pg.list_active_sessions()
+    assert actives[0].id == "sess-b"
+    assert actives[-1].id == "sess-a"
+    assert all(s.status == "active" for s in actives)
+
+
+def test_close_active_sessions_except_id_and_count(pg_available):
+    """改进 C.11：close_active_sessions 支持排除参数并返回关闭行数。"""
+    if not pg_available:
+        pytest.skip("PostgreSQL not available")
+
+    pg = PostgresStore()
+    pg.create_session("keep")
+    pg.create_session("drop-1")
+    pg.create_session("drop-2")
+
+    assert pg.close_active_sessions(except_id="keep") == 2
+    assert pg.get_session("keep").status == "active"
+    assert pg.get_session("drop-1").status == "closed"
+    assert pg.get_session("drop-2").status == "closed"
+
+    assert pg.close_active_sessions() == 1  # 无排除参数：关全部
+    assert pg.get_session("keep").status == "closed"
+
+
+def test_close_active_sessions_preserves_rating_and_attempts(pg_available):
+    """改进 C.11：崩溃遗留清扫不碰 rating/rating_comment/attribution_attempts。"""
+    if not pg_available:
+        pytest.skip("PostgreSQL not available")
+
+    pg = PostgresStore()
+    pg.create_session("rated")
+    pg.update_session_rating("rated", 2, "很棒")
+
+    assert pg.close_active_sessions() == 1
+    session = pg.get_session("rated")
+    assert session.status == "closed"
+    assert session.rating == 2
+    assert session.rating_comment == "很棒"
+    assert session.attribution_attempts == 0
+
+
 @pytest.mark.parametrize("with_rating", [True, False])
 def test_context_includes_session_rating_when_present(
     pg_available, chroma_store, fake_llm, temp_log_dir, test_session_id, with_rating

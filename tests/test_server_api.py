@@ -269,6 +269,27 @@ def test_lifespan_starts_and_stops_scheduler(monkeypatch):
     assert stop_event.is_set()  # shutdown 段已停止
 
 
+def test_lifespan_closes_leftover_active_sessions(pg, chroma_store, fake_llm):
+    """改进 C.11：server lifespan startup 清扫全部崩溃遗留 active 会话
+    （注入路径与默认路径统一；server 无会话游标，active 即上进程残骸）。"""
+    pg.create_session("leftover-1")
+    pg.create_session("leftover-2")
+    graph = DialogueGraph(
+        pg_store=pg,
+        chroma_store=chroma_store,
+        llm=fake_llm,
+        enable_web_search=False,
+    )
+
+    with TestClient(create_app(graph=graph)):
+        assert pg.list_active_sessions() == []  # startup 段已清扫
+
+    for sid in ("leftover-1", "leftover-2"):
+        session = pg.get_session(sid)
+        assert session.status == "closed"
+        assert session.closed_at is not None
+
+
 def test_message_to_missing_or_closed_session(api):
     client, _, _ = api
     missing = client.post("/sessions/ghost/message", json={"content": "hi"})

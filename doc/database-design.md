@@ -115,6 +115,7 @@ CREATE INDEX idx_user_identities_default ON user_identities(is_default);
 
 - 用户通过 `/newsession` 或退出 CLI 结束当前会话，旧会话标记为 `closed`。
 - 离线归因只处理状态为 `closed` 且包含未处理对话的会话。
+- 自动恢复语义（改进 C.11）：正常退出 finally 必关会话，留 `active` 即崩溃遗留。TUI 启动时续用最新 active 会话继续聊、其余置 `closed`（不问评分，不碰 rating/attempts）进入归因候选；server lifespan 启动时清扫全部 active 会话。前提：同一时刻只对一个库跑一个聊天端。
 
 ### 索引
 

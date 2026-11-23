@@ -55,6 +55,12 @@ class _FakePostgresStore:
     def close_session(self, session_id: str) -> None:
         pass
 
+    def list_active_sessions(self) -> list:
+        return []
+
+    def close_active_sessions(self, except_id: str | None = None) -> int:
+        return 0
+
     def update_session_rating(self, session_id: str, score: int, comment: str | None) -> None:
         pass
 
@@ -152,6 +158,72 @@ def test_chat_newsession_rating_failure_still_creates_session(
     assert "New session: sess-2" in result.output  # 新会话照常创建
     assert "reply-to-hello-after" in result.output  # 对话继续处理后续输入
     assert len(capture_events(caplog, "cli.session_rating_failed")) == 2
+
+
+def test_chat_startup_reuses_latest_active_and_closes_leftovers(monkeypatch):
+    """改进 C.11：预置 2 个崩溃遗留 active → chat 启动续用最新一个（不建
+    新会话），其余置 closed 进入归因候选；/exit 后 finally 正常关闭续用会话。"""
+    actives = [
+        SimpleNamespace(id="sess-new", status="active"),
+        SimpleNamespace(id="sess-old", status="active"),
+    ]
+    closed_leftover = []
+    closed = []
+    created = []
+
+    class FakePG(_FakePostgresStore):
+        def list_active_sessions(self) -> list:
+            return list(actives)
+
+        def close_active_sessions(self, except_id: str | None = None) -> int:
+            closed_leftover.append(except_id)
+            return len([s for s in actives if s.id != except_id])
+
+        def close_session(self, session_id: str) -> None:
+            closed.append(session_id)
+
+        def create_session(self, session_id: str | None = None) -> str:
+            created.append(session_id)
+            return "should-not-be-used"
+
+    monkeypatch.setattr("mr_data.runtime.DialogueGraph", _FakeDialogueGraph)
+    monkeypatch.setattr("mr_data.runtime.PostgresStore", FakePG)
+    monkeypatch.setattr(
+        "mr_data.cli.Prompt.ask",
+        _sequential_prompt(["/exit", ""]),
+    )
+
+    result = runner.invoke(app, ["chat"])
+
+    assert result.exit_code == 0
+    assert closed_leftover == ["sess-new"]  # 清扫排除了续用会话
+    assert created == []  # 续用绝不走 create_session
+    assert "续用会话 sess-new" in result.output
+    assert "1 个崩溃遗留会话已关闭" in result.output
+    assert closed == ["sess-new"]  # finally 正常关闭续用会话
+
+
+def test_chat_startup_creates_session_when_no_active(monkeypatch):
+    """改进 C.11：无崩溃遗留 active → 正常 create_session 开新会话。"""
+    created = []
+
+    class FakePG(_FakePostgresStore):
+        def create_session(self, session_id: str | None = None) -> str:
+            created.append(session_id)
+            return "sess-fresh"
+
+    monkeypatch.setattr("mr_data.runtime.DialogueGraph", _FakeDialogueGraph)
+    monkeypatch.setattr("mr_data.runtime.PostgresStore", FakePG)
+    monkeypatch.setattr(
+        "mr_data.cli.Prompt.ask",
+        _sequential_prompt(["/exit", ""]),
+    )
+
+    result = runner.invoke(app, ["chat"])
+
+    assert result.exit_code == 0
+    assert created == [None]
+    assert "Session: sess-fresh" in result.output
 
 
 def test_chat_exit_cleanup_survives_scheduler_stop_failure(

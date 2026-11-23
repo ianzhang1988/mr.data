@@ -12,16 +12,16 @@
 
 # 待改进
 
-（当前无待办；最近完成项见下）
+暂无。
 
 # 已完成的改进项
-（保留最近三条，完成的条目放到 finished_improvement.md 中归档；35-100 已迁移归档）
+（保留最近三条，完成的条目放到 finished_improvement.md 中归档；35-101 已迁移归档）
+
+105. ✅ pending_decisions.md C.11/C.13 两条：崩溃遗留 active 会话启动自动恢复（TUI 续用最新 active 直接复用 id、其余置 closed 不问评分；server lifespan 启动清扫全部 active；删 chat --session-id 与 _ensure_session）+ failed_sessions 口径补 LLM 失败分支、never_in_transcript 死字段移除。详见 finished_improvement.md #105。
 
 104. ✅ pending_decisions.md B.8/B.9 两条：web 记忆 id 去 URL 化（`web_chunk_base_id(正文)` 内容寻址，同正文跨 URL 变体/跨源归并同 id，历史孤儿分片靠 prune 自然消亡）+ `WebMemoryMetadata.query` 改记实际搜索词（search_query → retrieval_query → user_input 口径，与 `_retrieve_web` 对齐）。详见 finished_improvement.md #104。
 
 103. ✅ pending_decisions.md B.5/B.7 两条：dialogue 分片 overlap 行计入字符预算（段内容含 overlap 严格 ≤ 预算，超限逐级丢弃最旧 overlap 行，最坏 1200 字符封顶到 ≤400）；query_personality 读侧逐文档宽容跳过脏 source_type（写侧核验已是严格 Literal，restore 保持 verbatim）。详见 finished_improvement.md #103。
-
-102. ✅ pending_decisions.md A.2/A.3/A.4 三条：调度器 start 幂等（含 stop 后重启清 stop_event）+ start 挪 lifespan startup 与 stop 对称；维度模式 /deactivate、/reactivate、/delete 加归因互斥锁（拿不到锁黄字拒绝+审计，锁内包 delete 的 PG 删除+Chroma purge）；create_app 删 pg 参数统一走 graph.pg（端点与 /offline 同源）。详见 finished_improvement.md #102。
 
 # 未来可选增强（计划中）
 

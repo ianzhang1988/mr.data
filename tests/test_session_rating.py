@@ -46,6 +46,23 @@ def test_reactivate_session_resets_rating(pg_available, test_session_id):
     assert session.rating is None
     assert session.rating_comment is None
 
+def test_reactivate_session_preserves_attribution_attempts(pg_available, test_session_id):
+    """D-2：同 id 会话重开后 attribution_attempts 不清零——失败历史账不随显式重开抹除。"""
+    if not pg_available:
+        pytest.skip("PostgreSQL not available")
+
+    pg = PostgresStore()
+    pg.create_session(test_session_id)
+    assert pg.increment_attribution_attempts(test_session_id) == 1
+    assert pg.increment_attribution_attempts(test_session_id) == 2
+    pg.close_session(test_session_id)
+
+    pg.create_session(test_session_id)  # 同 id 复用重激活
+    session = pg.get_session(test_session_id)
+    assert session.status == "active"
+    assert session.attribution_attempts == 2
+
+
 def test_list_active_sessions_orders_latest_first(pg_available):
     """改进 C.11：list_active_sessions 按 created_at 最新在前返回。"""
     if not pg_available:

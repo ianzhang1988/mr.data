@@ -1,7 +1,8 @@
 """refs 审计链生命周期测试（改进 107 L2/L3）。
 
 覆盖：
-- L2：purge 维度时 refs 行保留、dimension_ids 置 NULL（D-88），二次 purge 无副作用；
+- L2：purge 维度时 refs 行保留、dimension_ids 单维移除（D-88，剩空才置 NULL），二次 purge 无副作用；
+- L2 多维防御：dimension_ids=[1,2] 的行 purge 维度 1 后行保留且剩 [2]（D-1）；
 - L3：_apply 的 event 分支同步登记 dialogue_vector_refs（source_type="event"）；
 - L3：purge 第一阶段（经 refs 追踪）能覆盖 event 文档。
 """
@@ -91,6 +92,35 @@ def test_purge_twice_keeps_rows_and_is_noop(pg, chroma_store, test_session_id):
     assert stats["total"] == 1
     assert stats["with_dim"] == 0
     assert chroma_store.get_personality_event_ids_by_dimension(1) == []
+
+
+def test_purge_removes_single_dimension_from_multi_dim_row(pg, chroma_store, test_session_id):
+    """D-1：多维行 purge 单个维度时行保留、仅从 CSV 移除该维度（单维移除语义）。"""
+    _, doc_id = _seed_event_ref(pg, chroma_store, test_session_id)
+    with pg._cursor(commit=True) as cur:
+        cur.execute(
+            "UPDATE dialogue_vector_refs SET dimension_ids = '1,2' WHERE vector_doc_id = %s",
+            (doc_id,),
+        )
+
+    purge_dimension_vectors(pg, chroma_store, 1)
+
+    with pg._cursor() as cur:
+        cur.execute(
+            "SELECT dimension_ids FROM dialogue_vector_refs WHERE vector_doc_id = %s",
+            (doc_id,),
+        )
+        row = cur.fetchone()
+    assert row["dimension_ids"] == "2"
+    assert pg.get_dialogue_vector_refs_by_dimension(1) == []
+    assert len(pg.get_dialogue_vector_refs_by_dimension(2)) == 1
+
+    purge_dimension_vectors(pg, chroma_store, 2)
+
+    stats = _refs_stats(pg)
+    assert stats["total"] == 1
+    assert stats["with_dim"] == 0
+    assert pg.get_dialogue_vector_refs_by_dimension(2) == []
 
 
 def test_apply_registers_event_ref(pg, chroma_store, test_session_id):

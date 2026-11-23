@@ -51,6 +51,7 @@ web 片 id 的设计要点：
 - 「全文」= 抽取层填充的 `WebDoc.original_content`（纯抽取正文，不含 title；改进 83 起）。**哈希基准必须是 query 无关的原文**：LLM 摘取版随问法变化，做基准会因 base_id 漂移积累重复分片。无原文的退化路径（snippet 透传/抽取失败）回退 page_content。
 - 片序号 `:c{i}` 从正文切分自然派生，切口稳定（见 #3）故序号稳定。
 - 存量旧单文档 web 记忆（改进 76 之前）不迁移，靠 prune 自然消亡；改进 83 哈希基准切换后，存量按摘取版哈希的 web 片同样一次性失配、重新写入一轮，过渡期新旧并存至旧套 90 天 prune 消亡（检索噪音翻倍，无害）。
+- **沉淀闸（D-5）**：`_log_dialogue` 的沉淀循环只收 `extracted=True` 的全文文档——透传 snippet、`web_extract_max_pages` 之外的未抓正文、抓取失败残留一律不写入长期 memories（`web_extract_max_pages<=0` 时零沉淀属预期）。snippet 级文档仍走 prompt 与 `dialogue_vector_refs` 审计登记，只是不进记忆库。
 
 web **管道文档**（web 子管道内流转的 WebDoc）身份即 metadata.url，无独立 id——勿与片 id 混淆：前者是管道引用键，后者是落库幂等键。
 

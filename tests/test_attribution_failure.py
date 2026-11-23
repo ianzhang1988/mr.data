@@ -229,3 +229,49 @@ def test_failed_sessions_counts_llm_and_apply_failures(
     completed = capture_events(caplog, "offline.completed")
     assert len(completed) == 1
     assert completed[0].details["failed_sessions"] == 2
+
+
+def test_dead_letter_buries_truncated_rows_with_whole_batch(
+    fake_llm, pg, chroma_store, temp_log_dir, test_session_id, monkeypatch, caplog
+):
+    """D-3 口径锁定（2026-11 拍板保持现状）：埋葬集合=整批 logs——被 token
+    预算裁剪裁出行也随整批埋葬。构造超预算批次 + LLM 失败 → 整批（含被裁
+    出行）置 failed、attempts+1。"""
+    pg.create_session(test_session_id)
+    for i in range(6):
+        pg.insert_dialogue(
+            DialogueLog(
+                session_id=test_session_id,
+                role="user",
+                content=f"第{i}条日志内容" + "补充内容" * 50,
+            )
+        )
+    pg.close_session(test_session_id)
+
+    monkeypatch.setattr(settings, "offline_max_attribution_attempts", 1)
+    # 压小上下文预算迫使 transcript 触发裁剪（budget 下限 16 token，
+    # 6 条长行必然头尾保留 + 中间省略）。
+    monkeypatch.setattr(settings, "llm_context_token_limit", 400)
+
+    def _failing_structured_chat(system_prompt, user_prompt, response_format, temperature=0.2):
+        raise RuntimeError("LLM 服务不可用")
+
+    monkeypatch.setattr(fake_llm, "chat_structured", _failing_structured_chat)
+
+    engine = _make_engine(pg, chroma_store, fake_llm)
+    open_log_propagation(caplog, monkeypatch, "mr_data.offline")
+    caplog.set_level(logging.INFO, logger="mr_data.offline")
+
+    engine.run()
+
+    # 构造前提成立：裁剪确实触发且有行被省略。
+    truncated = capture_events(caplog, "offline.transcript_truncated")
+    assert len(truncated) == 1
+    assert truncated[0].details["omitted"] > 0
+    assert truncated[0].details["original_lines"] == 6
+
+    # 整批埋葬（含被裁出行）：6 条全部了结，会话 attempts +1。
+    assert pg.get_recent_dialogues(session_id=test_session_id, unprocessed_only=True) == []
+    session = pg.get_session(test_session_id)
+    assert session.attribution_attempts == 1
+    assert pg.list_closed_sessions_with_unprocessed() == []

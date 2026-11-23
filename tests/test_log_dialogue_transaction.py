@@ -238,3 +238,43 @@ def test_web_memory_write_failure_does_not_abort_turn(
     ) == 2
 
     assert chroma_store.memories.count() == 0
+
+
+def test_log_dialogue_sedimentation_gate_only_extracted_docs(
+    fake_llm, pg, chroma_store, temp_log_dir, test_session_id
+):
+    """D-5 沉淀闸：透传 snippet（extracted=False）不写入长期 memories，
+    extracted 全文文档正常分片沉淀。"""
+    pg.create_session(test_session_id)
+
+    graph = DialogueGraph(
+        pg_store=pg,
+        chroma_store=chroma_store,
+        llm=fake_llm,
+        enable_web_search=False,
+    )
+    state = _build_state(pg, test_session_id)
+    state["web_docs"] = [
+        WebDoc(
+            page_content="透传 snippet 摘要内容",
+            metadata=WebDocMetadata(
+                url="http://example.com/snippet", title="透传页"
+            ),  # extracted=False：snippet 透传/抓取失败残留
+        ),
+        WebDoc(
+            page_content="标题乙\n抽取的全文正文内容",
+            original_content="抽取的全文正文内容",
+            metadata=WebDocMetadata(
+                url="http://example.com/full", title="标题乙", extracted=True
+            ),
+        ),
+    ]
+
+    graph._log_dialogue(state)
+
+    stored = chroma_store.memories.get(include=["documents"])
+    contents = stored["documents"]
+    # snippet 透传文档零沉淀。
+    assert not any("透传 snippet 摘要内容" in c for c in contents)
+    # extracted 全文文档正常沉淀（分片正文入库）。
+    assert any("抽取的全文正文内容" in c for c in contents)

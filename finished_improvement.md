@@ -340,3 +340,12 @@
     - **组 5 简化合并**：S-1 page_extract poll_interval 0.05（4.03s→2.00s）；S-2/S-4 核验无需改动（已公共 helper+状态隔离 / 双守卫无漂移）；S-3 dialogue_ordering 两纯单测并入 session_memory_chunks；S-5 embeddings 共享 ephemeral 基座 fixture；T-15 dim 错配盲过补测照实锁定（行为存疑，已记 pending_decisions X-4）。
     - **实施中新发现 4 条待拍板**（已记 review/pending_decisions.md X-1~X-4）：同批多 delta 淘汰重复登记（净效果正确、审计噪音）；run() 的 prune 无 try/except（穿透则 completed 不发射，一行修复）；update_user_identity 缺 store 层 protected 守卫；embedding dim 错配指纹盲过。
     - 零 src 改动，纯测试批。全量基线：**395 passed, 1 skipped / 54s**（上一基线 370 + 本批 25 净新用例）。
+
+
+109. ✅ **test_report_followup 需拍板部分 D.1~D.5 五条实施**（用户批注拍板，review/test_report_followup.md L36-40，2026-11-23）：
+    - **D-1 单维度移除**：`nullify_dialogue_vector_refs_by_dimension` 从整行置 NULL 改为 CSV 单维移除（行内其余维度保留、空则 NULL），防御未来多维场景误抹；database-design.md L178 对位。测试补多维度共享行 [1,2] purge 单维场景。
+    - **D-2 attempts 保持不清零**：ON CONFLICT 重开时 attribution_attempts 有意保留（失败历史账口径），补注释+锁定测试（test_session_rating 补保留断言）。
+    - **D-3 埋葬集合保持现状**：被 token 裁剪裁出行随整批埋葬语义锁定，docstring 补口径+测试锁定（超预算裁剪+LLM 失败 → 整批 failed）。
+    - **D-4 web 三节点异常降级（主改动）**：`DialogueState` 新增 `node_errors`（自定义追加 reducer 按条目去重——线性链整份 state 透传下纯 append 会重复，此为 test_graph_state 曾踩坑的反向应用）；三节点包 try/except → warning 事件 + node_errors + 整分支清空（不留半截素材）；assemble 注入 `web_failure_notice` section（priority 100 must_keep，含防幻觉措辞「请勿声称查阅了网络或以网络来源作答」）。文档 online-pipeline.md §2/§3/§7 三处对位。
+    - **D-5 snippet 不沉淀**：`_log_dialogue` 沉淀循环跳过 `metadata.extracted=False`（透传/抓取失败一并跳过；`web_extract_max_pages<=0` 零沉淀属预期）；既有 fixture 适配（FakeWebSearch 文档补 extracted=True 模拟全文）；审计链 vector_refs 登记按拍板不加闸。memory-and-retrieval.md 沉淀节对位。
+    - 测试 +6 净新用例，全量基线：**401 passed, 1 skipped / 55s**（上一基线 395）。00-index 路由自查无漂移。

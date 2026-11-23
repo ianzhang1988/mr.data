@@ -211,6 +211,10 @@ class AttributionEngine:
 
         logs 为本批进过 transcript 的日志；attempts 仍是会话级：达阈值后
         后续每个分片失败一次即被即时落葬（调查文档 B 节已记录该边界）。
+
+        整批口径（D-3，2026-11 拍板保持现状）：埋葬集合 = 整批 logs——被
+        token 预算裁剪裁出行（_fit_transcript_lines 中间省略）也随整批埋葬，
+        裁剪只影响 transcript 内容、不缩小落葬集合。
         """
         attempts = self.pg.increment_attribution_attempts(session_id)
         if attempts >= settings.offline_max_attribution_attempts:

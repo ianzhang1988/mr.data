@@ -175,7 +175,7 @@ CREATE INDEX idx_dialogue_attribution_status ON dialogue_logs(attribution_status
 | `vector_doc_id` | TEXT | Chroma 中的文档 ID 或网络结果 ID |
 | `source_type` | TEXT | `line`、`event`、`evidence`、`web` 或 `dialogue` |
 | `content` | TEXT | 向量库/网络返回的文本快照 |
-| `dimension_ids` | TEXT | 该素材关联的维度 ID，逗号分隔仅为序列化形态。契约：人格素材（event/evidence）恒单个——一篇文档只属一个维度（offline-attribution.md #4 单维不变式）；line 与记忆素材（web/dialogue）恒空。维度 purge 时置 NULL 保留行（D-88） |
+| `dimension_ids` | TEXT | 该素材关联的维度 ID，逗号分隔仅为序列化形态。契约：人格素材（event/evidence）恒单个——一篇文档只属一个维度（offline-attribution.md #4 单维不变式）；line 与记忆素材（web/dialogue）恒空。维度 purge 时从 CSV 移除该维度、行保留（D-88）；移除后剩余为空才置 NULL，否则写回剩余 CSV（D-1 单维移除语义） |
 | `created_at` | TIMESTAMPTZ | 创建时间 |
 
 - 一条助手回复可对应多条向量素材记录。

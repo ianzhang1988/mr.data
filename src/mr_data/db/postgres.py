@@ -538,6 +538,8 @@ class PostgresStore:
                 """
                 INSERT INTO sessions (id, status)
                 VALUES (%s, 'active')
+                -- 有意保留 attribution_attempts 不清零：失败历史账不随显式重开抹除
+                -- （对齐改进 105 删 --session-id 复活路径后的 API 显式 id 重开场景）。
                 ON CONFLICT (id) DO UPDATE SET status = 'active', closed_at = NULL,
                     rating = NULL, rating_comment = NULL
                 RETURNING id
@@ -822,18 +824,23 @@ class PostgresStore:
             return refs
 
     def nullify_dialogue_vector_refs_by_dimension(self, dimension_id: int) -> None:
-        """维度 purge 时把命中行的 dimension_ids 置 NULL：行与内容快照保留
-        （D-88，refs 行是历史完整记录，不做 prune 连带 DELETE）。
-        置 NULL 后 getter 的 `dimension_ids IS NOT NULL` 过滤天然不再命中，
-        故二次调用本方法无副作用。"""
+        """维度 purge 时从命中行的 dimension_ids（CSV）中移除该维度：行与内容快照保留
+        （D-88，refs 行是历史完整记录，不做 prune 连带 DELETE）。逐行解析 CSV，
+        移除该维度 id 后剩余为空则置 NULL、否则写回新 CSV（如 "2"、"1,3"），
+        行内其余维度保留。getter 自带 `dimension_ids IS NOT NULL` 过滤，
+        移除后行自然不再被命中，故二次调用本方法无副作用。
+        注意：单维不变式（event/evidence 恒单个维度）下本语义与整行置 NULL 等价，
+        但单维移除可防御未来多维行被误抹掉其余维度。"""
         refs = self.get_dialogue_vector_refs_by_dimension(dimension_id)
         if not refs:
             return
         with self._cursor(commit=True) as cur:
             for ref in refs:
+                remaining = [d for d in ref.dimension_ids if d != dimension_id]
+                new_value = ",".join(str(d) for d in remaining) if remaining else None
                 cur.execute(
-                    "UPDATE dialogue_vector_refs SET dimension_ids = NULL WHERE id = %s",
-                    (ref.id,),
+                    "UPDATE dialogue_vector_refs SET dimension_ids = %s WHERE id = %s",
+                    (new_value, ref.id),
                 )
 
     def insert_adjustment(self, adj: AdjustmentLog) -> None:

@@ -100,6 +100,7 @@ def test_web_docs_written_to_memory(fake_llm, test_session_id, pg_available, chr
                     metadata=WebDocMetadata(
                         url="http://example.com/planets",
                         title="行星",
+                        extracted=True,  # D-5 沉淀闸：模拟已抽取全文文档
                     ),
                 )
             ]
@@ -512,9 +513,11 @@ def test_web_memory_refetch_is_idempotent(fake_llm, pg_available, chroma_store, 
             return [
                 WebDoc(
                     page_content=content,
+                    original_content=content,
                     metadata=WebDocMetadata(
                         url=url,
                         title="行星",
+                        extracted=True,  # D-5 沉淀闸：模拟已抽取全文文档
                     ),
                 )
             ]
@@ -727,3 +730,141 @@ def test_settings_enable_web_search_false_short_circuits_web_route(
     )
     assert state["web_docs"] == []
     assert search_calls == []
+
+
+def _force_web_think(monkeypatch, fake_llm):
+    """让 think 节点决策本轮需要联网搜索。"""
+    original = fake_llm.chat_structured
+
+    def _patched(system_prompt, user_prompt, response_format, temperature=0.2):
+        if response_format.__name__ == "ThinkDecision":
+            return {
+                "inner_monologue": "需要搜索",
+                "personality_query": user_prompt,
+                "memory_query": user_prompt,
+                "needs_web_search": True,
+                "search_query": user_prompt,
+            }
+        return original(system_prompt, user_prompt, response_format, temperature)
+
+    monkeypatch.setattr(fake_llm, "chat_structured", _patched)
+
+
+def _spy_assistant_reply_messages(monkeypatch, fake_llm) -> list:
+    """捕获 FakeLLM 生成 AssistantReply 时收到的 llm_messages，返回列表容器。"""
+    captured: list[dict] = []
+    original = fake_llm.structured_chat
+
+    def _spy(messages, response_format, temperature=0.2):
+        if response_format.__name__ == "AssistantReply":
+            captured.extend(messages)
+        return original(messages, response_format, temperature)
+
+    monkeypatch.setattr(fake_llm, "structured_chat", _spy)
+    return captured
+
+
+def test_web_search_tool_failure_degrades_without_piercing(
+    fake_llm, test_session_id, pg_available, chroma_store, monkeypatch
+):
+    """D-4：search tool 整体抛错 → 图 invoke 完成不穿透、node_errors 记录
+    retrieve_web 节点、发给 LLM 的 prompt 含故障通告（禁用网络来源作答）、
+    web_docs 整分支清空。"""
+    if not pg_available:
+        pytest.skip("PostgreSQL not available")
+    pg = PostgresStore()
+    pg.create_session(test_session_id)
+
+    class _ExplodingWebSearch:
+        def search(self, query: str) -> list[WebDoc]:
+            raise RuntimeError("search backend exploded")
+
+    _force_web_think(monkeypatch, fake_llm)
+    llm_messages = _spy_assistant_reply_messages(monkeypatch, fake_llm)
+
+    graph = DialogueGraph(
+        pg_store=pg,
+        chroma_store=chroma_store,
+        llm=fake_llm,
+        web_search=_ExplodingWebSearch(),
+        enable_web_search=True,
+    )
+
+    final_state = graph.graph.invoke(
+        {"session_id": test_session_id, "user_input": "太阳系有几颗行星", "messages": []}
+    )
+
+    # 不穿透：本轮照常走完（reply 已生成、assistant 行已落库）。
+    assert final_state["reply"]
+    assert final_state.get("assistant_log_id") is not None
+    # 整分支清空 + node_errors 记录故障节点。
+    assert final_state["web_docs"] == []
+    node_errors = final_state.get("node_errors", [])
+    assert any(e["node"] == "retrieve_web" for e in node_errors)
+    assert any("exploded" in e["error"] for e in node_errors)
+    # 故障通告进 prompt：含环节名、未使用网络资料、禁止声称查阅网络（防幻觉）。
+    joined = "\n".join(m["content"] for m in llm_messages)
+    assert "retrieve_web" in joined
+    assert "故障通告" in joined
+    assert "请勿声称查阅了网络" in joined
+
+
+def test_web_extract_midway_failure_clears_whole_branch(
+    fake_llm, test_session_id, pg_available, chroma_store, monkeypatch
+):
+    """D-4：extract 中途抛错 → 整分支清空（web_docs 空 + node_errors 记录
+    extract_web_pages 节点），图 invoke 完成不穿透。"""
+    if not pg_available:
+        pytest.skip("PostgreSQL not available")
+    pg = PostgresStore()
+    pg.create_session(test_session_id)
+
+    class _FakeWebSearch:
+        def search(self, query: str) -> list[WebDoc]:
+            return [
+                WebDoc(
+                    page_content="第一页摘要",
+                    metadata=WebDocMetadata(url="http://example.com/a", title="甲"),
+                ),
+                WebDoc(
+                    page_content="第二页摘要",
+                    metadata=WebDocMetadata(url="http://example.com/b", title="乙"),
+                ),
+            ]
+
+    class _MidwayFailingExtractor:
+        def extract(self, url: str):
+            if url.endswith("/b"):
+                raise RuntimeError("extractor crashed midway")
+            from mr_data.online.page_extract import ExtractedPage
+
+            return ExtractedPage(text="第一页纯正文", url=url)
+
+    _force_web_think(monkeypatch, fake_llm)
+    llm_messages = _spy_assistant_reply_messages(monkeypatch, fake_llm)
+
+    monkeypatch.setattr(settings, "web_extract_max_pages", 2)
+    graph = DialogueGraph(
+        pg_store=pg,
+        chroma_store=chroma_store,
+        llm=fake_llm,
+        web_search=_FakeWebSearch(),
+        enable_web_search=True,
+    )
+    graph.page_extractor = _MidwayFailingExtractor()
+
+    final_state = graph.graph.invoke(
+        {"session_id": test_session_id, "user_input": "查一下资料", "messages": []}
+    )
+
+    # 不穿透 + 整分支清空（第一页的成功抽取也不留半截素材）。
+    assert final_state["reply"]
+    assert final_state.get("assistant_log_id") is not None
+    assert final_state["web_docs"] == []
+    node_errors = final_state.get("node_errors", [])
+    assert any(e["node"] == "extract_web_pages" for e in node_errors)
+    assert any("midway" in e["error"] for e in node_errors)
+    # 故障通告同样注入 prompt。
+    joined = "\n".join(m["content"] for m in llm_messages)
+    assert "extract_web_pages" in joined
+    assert "请勿声称查阅了网络" in joined

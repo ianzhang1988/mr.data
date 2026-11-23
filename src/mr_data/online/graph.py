@@ -2,7 +2,7 @@ import json
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Callable, Optional, TypedDict
+from typing import Annotated, Callable, Optional, TypedDict
 
 from langgraph.graph import StateGraph, END
 
@@ -100,6 +100,19 @@ def _fit_memory_filter_docs(
     return fitted, original_tokens, fitted_tokens
 
 
+def _append_node_errors(
+    existing: Optional[list[dict]], new: Optional[list[dict]]
+) -> list[dict]:
+    """node_errors 追加 reducer（D-4）。各节点统一返回整份 state，经 reducer
+    键时会把既有列表原样带回——按条目去重，保证整份透传不复制、真新增照收。
+    """
+    merged = list(existing or [])
+    for entry in new or []:
+        if entry not in merged:
+            merged.append(entry)
+    return merged
+
+
 def _web_memory_chunks(doc: WebDoc) -> list[tuple[str, str]]:
     """把 web 文档切成记忆分片，返回 [(chunk_id, chunk_text), ...]。
 
@@ -108,6 +121,8 @@ def _web_memory_chunks(doc: WebDoc) -> list[tuple[str, str]]:
     URL 不参与身份）：同正文跨 URL 变体/跨源归并同 id；正文不变 → 片界稳定 →
     同页重抓幂等回放、同 id 跳过保 recall_count；正文变化 → base_id 变化 →
     全新 id 写入，不会产生孤儿分片。空/纯空白正文不产生任何分片。
+    沉淀闸在调用方（D-5）：_log_dialogue 只收 extracted 全文文档，snippet
+    透传/抓取失败残留（extracted=False）在调用方被跳过、不进本函数。
     """
     base_text = doc.original_content or doc.page_content
     chunks = split_text_chunks(
@@ -213,6 +228,7 @@ class DialogueState(TypedDict, total=False):
     personality_docs: list[PersonalityDoc]
     memory_docs: list[MemoryDoc]
     messages: list[DialogueMessage]
+    node_errors: Annotated[list[dict], _append_node_errors]
     reply: str
     reply_blocks: list[ReplyBlock]
     assistant_log_id: Optional[int]
@@ -435,7 +451,24 @@ class DialogueGraph:
             return {**state, "web_docs": []}
         query = state.get("search_query") or state.get(
             "retrieval_query") or state["user_input"]
-        docs = self.web_search.search(query)
+        try:
+            docs = self.web_search.search(query)
+        except Exception as exc:
+            # D-4：provider 级兜底之后的残余故障（如 search tool 整体抛错）
+            # 整分支清空 web_docs，异常经 node_errors 通道通告 assemble，不穿透图。
+            self.logger.warning(
+                "Web retrieval failed; clearing web docs",
+                extra={
+                    "event": "retrieve.web_failed",
+                    "session_id": state["session_id"],
+                    "details": {"node": "retrieve_web", "error": str(exc)},
+                },
+            )
+            return {
+                **state,
+                "web_docs": [],
+                "node_errors": [{"node": "retrieve_web", "error": str(exc)}],
+            }
         self.logger.info(
             "Retrieved web results",
             extra={
@@ -455,26 +488,43 @@ class DialogueGraph:
         if max_pages <= 0:
             return {**state, "web_docs": docs}
         extracted = []
-        for doc in docs[:max_pages]:
-            url = doc.metadata.url
-            if not url:
-                extracted.append(doc)
-                continue
-            result = self.page_extractor.extract(url)
-            if result:
-                real_url = result.url
-                new_doc = doc.model_copy(update={
-                    "page_content": f"{doc.metadata.title}\n{result.text}",
-                    "original_content": result.text,  # 纯抽取正文（不含 title），入库/哈希基准
-                    "metadata": doc.metadata.model_copy(update={
-                        "url": real_url,
-                        "source_url": url,
-                        "extracted": True,
-                    }),
-                })
-                extracted.append(new_doc)
-            else:
-                extracted.append(doc)
+        try:
+            for doc in docs[:max_pages]:
+                url = doc.metadata.url
+                if not url:
+                    extracted.append(doc)
+                    continue
+                result = self.page_extractor.extract(url)
+                if result:
+                    real_url = result.url
+                    new_doc = doc.model_copy(update={
+                        "page_content": f"{doc.metadata.title}\n{result.text}",
+                        "original_content": result.text,  # 纯抽取正文（不含 title），入库/哈希基准
+                        "metadata": doc.metadata.model_copy(update={
+                            "url": real_url,
+                            "source_url": url,
+                            "extracted": True,
+                        }),
+                    })
+                    extracted.append(new_doc)
+                else:
+                    extracted.append(doc)
+        except Exception as exc:
+            # D-4：抽取中途抛错（非「extract 返回 None」的局部失败）时整分支
+            # 清空，不留半截素材；局部守卫（extractor 返回 None）语义不动。
+            self.logger.warning(
+                "Web page extraction failed; clearing web docs",
+                extra={
+                    "event": "retrieve.web_extract_failed",
+                    "session_id": state["session_id"],
+                    "details": {"node": "extract_web_pages", "error": str(exc)},
+                },
+            )
+            return {
+                **state,
+                "web_docs": [],
+                "node_errors": [{"node": "extract_web_pages", "error": str(exc)}],
+            }
 
         # max_pages 之后的搜索结果不抓正文，但以 snippet 级内容保留，
         # 继续参与后续相关性过滤与 prompt 组装。
@@ -497,7 +547,23 @@ class DialogueGraph:
         if not settings.enable_web_doc_extraction:
             return {**state, "web_docs": docs}
 
-        filtered = filter_web_docs(self.llm, docs, state["user_input"])
+        try:
+            filtered = filter_web_docs(self.llm, docs, state["user_input"])
+        except Exception as exc:
+            # D-4：整份过滤崩溃（非单文档局部失败）时整分支清空 web_docs。
+            self.logger.warning(
+                "Web doc filtering failed; clearing web docs",
+                extra={
+                    "event": "retrieve.web_filter_failed",
+                    "session_id": state["session_id"],
+                    "details": {"node": "filter_web_docs", "error": str(exc)},
+                },
+            )
+            return {
+                **state,
+                "web_docs": [],
+                "node_errors": [{"node": "filter_web_docs", "error": str(exc)}],
+            }
 
         self.logger.info(
             "Filtered web docs",
@@ -703,6 +769,21 @@ class DialogueGraph:
         # 改进 79：web 文档身份即 metadata.url，素材行直接标注 url。
         web_text = "\n".join(_render_web_doc(d) for d in web_docs)
 
+        # D-4 故障通告降级链：web 节点异常 → node_errors → assemble 在素材区
+        # 之后、format 指令之前注入通告段，明确本次未使用网络资料、禁止以
+        # 网络来源作答（防幻觉）。
+        node_errors = state.get("node_errors", [])
+        failure_notice_text = ""
+        if node_errors:
+            error_lines = "\n".join(
+                f"- {e['node']} 环节故障：{e['error']}" for e in node_errors
+            )
+            failure_notice_text = (
+                "故障通告：本轮对话的以下环节发生故障，相关网络素材已全部弃用：\n"
+                f"{error_lines}\n"
+                "本次回复未使用任何网络资料，请勿声称查阅了网络或以网络来源作答。"
+            )
+
         format_instruction = (
             "请根据以上内容生成回复，保持性格一致性。\n\n"
             "把回复划分为若干内容块（段落、句子或任意独立观点均可），每个块必须包含：\n"
@@ -751,8 +832,14 @@ class DialogueGraph:
                 "memory", memory_text), 60, "assistant"),
             PromptSection("web", wrap_section(
                 "web", web_text), 40, "assistant"),
-            PromptSection("format", format_instruction, 100, "system"),
         ]
+        if failure_notice_text:
+            # 通告段与 format 同为 must_keep（priority 100），排在素材区之后、
+            # format 指令之前（sections 顺序即同角色内拼接顺序）。
+            sections.append(
+                PromptSection("web_failure_notice", failure_notice_text, 100, "system")
+            )
+        sections.append(PromptSection("format", format_instruction, 100, "system"))
 
         fitted = self.prompt_assembler.fit_sections(
             sections, settings.llm_context_token_limit)
@@ -965,6 +1052,11 @@ class DialogueGraph:
             "retrieval_query") or user_input
         retrieved_at = datetime.now(timezone.utc).isoformat()
         for doc in web_docs:
+            # 沉淀闸（D-5）：只收 extracted 全文文档；透传 snippet、抓取失败残留
+            # （extracted=False）一律不写入长期 memories。web_extract_max_pages<=0
+            # 时所有 doc 均为 snippet 透传，零沉淀属预期。
+            if not doc.metadata.extracted:
+                continue
             title = doc.metadata.title
             url = doc.metadata.url
             for i, (chunk_id, chunk) in enumerate(_web_memory_chunks(doc)):

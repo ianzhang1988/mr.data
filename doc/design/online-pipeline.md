@@ -41,7 +41,7 @@ LLM 从活跃维度中选出本次应起作用的一个或多个 → `selected_d
 单次结构化 LLM 调用，产出四路检索决策 + 内心独白 → `inner_monologue` / `personality_query` / `memory_query` / `needs_web_search` / `search_query`；`retrieval_query` = `memory_query`（历史遗留命名，日志沿用）。检索 query 由 LLM 语义改写而非用户原文。fallback 决策 needs_web_search=False——think 失败时宁可不联网也不冒风险，搜索开关在节点内再强制一次。
 
 ### retrieve_web / extract_web_pages / filter_web_docs
-web 子管道三节点，整体受 `enable_web_search` 单一开关与 think 决策控制，内部细节见 #6。
+web 子管道三节点，整体受 `enable_web_search` 单一开关与 think 决策控制，内部细节见 #6。节点级残余异常（provider 兜底之后 search tool 整体抛错、extract 中途抛错、整份过滤崩溃）不穿透图：整分支清空 `web_docs`（不留半截素材）+ 记 `node_errors`，由 assemble 以故障通告方式告知 LLM（D-4，见 #3/#7）。
 
 ### retrieve_personality
 用语义 query 查 personality 集合（top_k 走配置）→ `personality_docs`。失败 → 空列表。
@@ -75,6 +75,7 @@ PG 事务写 4 步（user 日志、assistant 日志、维度 refs、vector refs�
 | `retrieval_query` | = memory_query 的别名，日志沿用 | think | 日志 |
 | `web_docs` | web 子管道产出的 WebDoc 列表 | 三个 web 节点 | assemble/log（沉淀） |
 | `personality_docs` / `memory_docs` | 两路检索结果（模型列表） | 对应检索/过滤节点 | assemble/log |
+| `node_errors` | web 节点级故障记录（append reducer，按条目去重）；非空时 assemble 注入故障通告 | 三个 web 节点（异常时） | assemble（素材区之后、format 之前通告，防幻觉） |
 | `reply` / `reply_blocks` | 回复文本 / 内容块（含引用） | assemble | log、ChatResult |
 | `assistant_log_id` | 落库返回的 assistant 行 id | log_dialogue | **无人读** |
 
@@ -134,6 +135,9 @@ context 材料从 system 拆到 assistant 消息（XML 标签分类），system 
 | select_dimensions | LLM 返回幻觉 id | 白名单过滤 + warning | 幻觉 id 静默丢弃 |
 | think | LLM 调用失败 | fallback 决策：queries=用户原文、needs_web_search=False | 保守不联网；原文检索质量低于改写但可用 |
 | retrieve_web | 单 provider 失败/无结果 | 顺序降级下一家；全失败 → 空列表 | 多家互为备胎 |
+| retrieve_web | search tool 整体抛错（残余异常） | 整分支清空 `web_docs` + `node_errors` 记 `retrieve_web`，assemble 注入故障通告（D-4） | 异常不穿透图；通告明确「本次未使用网络资料、请勿声称查阅了网络」防幻觉 |
+| extract_web_pages | 抽取中途抛错（非 extract 返回 None 的局部失败） | 整分支清空 `web_docs` + `node_errors` 记 `extract_web_pages`（D-4） | 不留半截素材 |
+| filter_web_docs | 整份过滤崩溃（非单文档局部失败） | 整分支清空 `web_docs` + `node_errors` 记 `filter_web_docs`（D-4） | 同上层理由 |
 | extract_web_pages | 单页抓取/解析失败 | 保留原 snippet 文档 | snippet 仍可能有用 |
 | filter_web_docs | 单文档判断失败 | 保留原文档 | 宁多勿漏 |
 | filter_web_docs | 整份 prompt 超 `web_filter_max_tokens` | 纯头部截 LLM 副本（源 doc 不动）+ `web.filter_prompt_truncated` | 截外内容若在副本之外会被误判无关——副本截断 + 源不动使该风险最小化；入库走原文不受副本截断影响 |

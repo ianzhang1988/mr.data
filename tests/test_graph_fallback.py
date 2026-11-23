@@ -220,7 +220,9 @@ def test_log_dialogue_web_memory_query_falls_back_to_user_input(
         "web_docs": [
             WebDoc(
                 page_content="网络资料正文",
-                metadata=WebDocMetadata(url="https://example.com", title="标题"),
+                metadata=WebDocMetadata(
+                    url="https://example.com", title="标题", extracted=True
+                ),  # D-5 沉淀闸：模拟已抽取全文文档
             )
         ],
         "inner_monologue": None,
@@ -268,7 +270,9 @@ def test_log_dialogue_web_memory_query_records_search_query(
         "web_docs": [
             WebDoc(
                 page_content="网络资料正文",
-                metadata=WebDocMetadata(url="https://example.com", title="标题"),
+                metadata=WebDocMetadata(
+                    url="https://example.com", title="标题", extracted=True
+                ),  # D-5 沉淀闸：模拟已抽取全文文档
             )
         ],
         "inner_monologue": None,

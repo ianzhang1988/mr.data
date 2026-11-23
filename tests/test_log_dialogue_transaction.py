@@ -188,7 +188,7 @@ def test_log_dialogue_registers_memory_docs(
         ("personality:tx-1", "line"),
         ("memory:dlg-1", "dialogue"),
         ("memory:web-1:c0", "web"),
-        (f"{web_chunk_base_id('http://example.com/tx', '网络资料内容')}:c0", "web"),
+        (f"{web_chunk_base_id('网络资料内容')}:c0", "web"),
     ]
     # memory refs 的 dimension_ids 落库 NULL（恒空，不参与维度 purge）。
     assert rows[1]["dimension_ids"] is None

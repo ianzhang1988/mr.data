@@ -212,7 +212,7 @@ CREATE INDEX idx_vector_ref_dialogue ON dialogue_vector_refs(dialogue_log_id);
 1. **值域按集合划分**：`personality` 集合只会出现 `line/event/evidence`，`memories` 集合只会出现 `web/dialogue`；本表五值皆可能出现——`dialogue` 行来自在线管道对召回 memory_docs 的登记（`graph.py _log_dialogue`，改进 88），dimension_ids 恒空（落库 NULL），不参与维度 purge。
 2. **存储侧强校验**：`PersonalityEvent.source_type` 与 `DialogueVectorRef.source_type` 使用上述 Literal 别名，非规范值在模型构造时即报错。新写入路径必须复用这些别名，禁止字面量扩散。
 3. **LLM 边界宽松**：`ReplyReference.source_type`（回复引用）保持自由 `str`——该值由系统按检索结果覆盖填充（`graph.py` 的 `known_refs`），LLM 输出仅供参考，不做强校验以避免小模型输出不规范导致整个回复解析失败。
-4. **读取路径**：`chroma.prune_stale_memories` 覆盖 `dialogue` 与 `web` 两类（超时基准 `last_recalled_at`，dialogue 回退 `added_at`、web 回退 `retrieved_at`）；graph 在线召回对两类记忆统一递增 recall_count 并刷新 `last_recalled_at`（dialogue 走模型读-改-写、web 走裸 dict 容错）；离线归因的 `_purge_dimension_vectors` 依赖本表回溯 `personality` 集合文档。
+4. **读取路径**：`chroma.prune_stale_memories` 覆盖 `dialogue` 与 `web` 两类（超时基准 `last_recalled_at`，dialogue 回退 `added_at`、web 回退 `retrieved_at`）；id 口径变更（如 web 片 id 去 URL 化）产生的历史孤儿分片也靠其自然消亡；graph 在线召回对两类记忆统一递增 recall_count 并刷新 `last_recalled_at`（dialogue 走模型读-改-写、web 走裸 dict 容错）；离线归因的 `_purge_dimension_vectors` 依赖本表回溯 `personality` 集合文档。
 
 ---
 
@@ -227,7 +227,7 @@ CREATE INDEX idx_vector_ref_dialogue ON dialogue_vector_refs(dialogue_log_id);
 | `DialogueLogMetadata` | PG `dialogue_logs.metadata`（JSONB） | `graph.py _log_dialogue` | `inner_monologue` + `blocks`（list[`ReplyBlock`]，含各块 `references`）；读回由 pydantic 自动从 JSONB dict validate，历史遗留行的顶层 `references` 等多余 key 被忽略 |
 | `PersonalityDocMetadata` | Chroma `personality` 集合 | `chroma.add_personality_event` | `utterance/context/speaker/source_type/source_id` + `dimension_ids`（领域形态 `list[int]`，落库时 `to_chroma_metadata()` 转 CSV 字符串，读回 `from_chroma_metadata()` 解析回 `list[int]`；契约恒单元素——一篇文档只属一个维度，见 offline-attribution.md #4 单维不变式） |
 | `DialogueMemoryMetadata` | Chroma `memories` 集合 | `attribution._persist_session_memories` | `source_type="dialogue"` + `session_id/chunk_index/first/last_dialogue_log_id/recall_count/added_at/last_recalled_at` |
-| `WebMemoryMetadata` | Chroma `memories` 集合 | `graph.py _log_dialogue`（web 资料落库） | `source_type="web"` + `url/title/retrieved_at/retrieval_session_id/query` |
+| `WebMemoryMetadata` | Chroma `memories` 集合 | `graph.py _log_dialogue`（web 资料落库） | `source_type="web"` + `url/title/retrieved_at/retrieval_session_id/query`（`query` 为实际发给搜索引擎的取词，search_query 口径，回退 retrieval_query/user_input） |
 
 **管道/集合模型**（不落库，仅在内存管道与集合配置中流转）：
 
@@ -256,11 +256,11 @@ Chroma 以 id 为去重键，但 `.add()` 遇重复 id 会抛错，因此幂等�
 | event 摘要（personality） | `event_doc_id(目标日志id, 维度id, 摘要)` | ✅ 重放跳过 |
 | ingest 台词（personality） | `line_doc_id(speaker, 内容, context)` | ✅ 重复 ingest 跳过 |
 | 对话分块（memories） | `dialogue_chunk_memory_id(session_id, 首/末日志id, 内容)` | ✅ 重放跳过 |
-| web 资料分片（memories） | `web_chunk_base_id(url, 正文)` 派生 `{base}:c{i}` 片 id（`db/chroma.py`） | ✅ 同页重抓原地刷新 |
+| web 资料分片（memories） | `web_chunk_base_id(正文)` 派生 `{base}:c{i}` 片 id（`db/chroma.py`，内容寻址，URL 不参与身份） | ✅ 同正文重抓幂等回放 |
 
 「正文」哈希基准（改进 83）：= `WebDoc.original_content`（纯抽取正文，不含 title）；无原文退化路径回退 `page_content`。
 
-**web 文档身份（改进 78/79）**：`WebDoc` 无独立 id 字段，文档身份即 `metadata.url`——prompt 引用键是 url（引用即链接，PG `vector_refs` 与 Chroma 均可按 url 溯源），去重由 chunk 级片 id 承担（见上表）。`_extract_web_pages` 不重写身份，仅更新 `metadata.url` 为最终落地 URL（原链接保留在 `metadata.source_url`）；无 url 的 doc 不进 `known_refs`（空键会让任意空 id 引用命中）。
+**web 文档身份（改进 78/79）**：`WebDoc` 无独立 id 字段，文档身份即 `metadata.url`——prompt 引用键是 url（引用即链接，PG `vector_refs` 与 Chroma 均可按 url 溯源），去重由 chunk 级片 id 承担（见上表，片 id 为正文内容寻址，URL 不参与哈希）。`_extract_web_pages` 不重写身份，仅更新 `metadata.url` 为最终落地 URL（原链接保留在 `metadata.source_url`）；无 url 的 doc 不进 `known_refs`（空键会让任意空 id 引用命中）。
 
 **PG 侧崩溃重放幂等（会话级事务）**：`PostgresStore.transaction()` 提供会话级事务上下文，事务态下 `_cursor` 复用同一连接并抑制逐方法 commit；`AttributionEngine.run()` 把 `_apply` + `mark_dialogue_processed` 循环整体包入事务，LLM 调用（`_attribute_session`）在事务外。事务内任意失败整体回滚，会话保持 unprocessed 留待重跑，不再出现计数翻倍/审计双份。跨库一致性语义：Chroma 写/删（evidence/event 证据、会话分块记忆、维度淘汰 purge）全部不在事务内执行——`_apply` 只做 PG 写并收集待写入的 `PersonalityEvent`（doc id 为确定性哈希，可预算，PG `dialogue_vector_refs` 用预算 id 在事务内先行落库）与待淘汰维度 id；事务提交成功后由 `_flush_post_commit_chroma` 统一执行，单条失败记 warning（`offline.chroma_write_failed` / `offline.memory_persist_failed` / `offline.dimension_purge_failed`）继续。回滚时不产生任何 Chroma 副作用（无孤儿向量、无误删向量）；代价是提交后 Chroma 写失败不再自动重试（会话已标记 processed），残留以日志为准。非事务态（在线路径、CLI）行为不变，逐方法 autocommit。在线侧 `_log_dialogue` 的 4 步 PG 写（对话行/维度引用/向量引用）同样包入事务，Chroma upsert 留事务外且逐条故障隔离（`chat.web_memory_write_failed`）。
 
@@ -400,6 +400,6 @@ erDiagram
 4. **会话结束**：用户输入 `/newsession` 或退出 CLI 时，当前 `sessions` 记录标记为 `closed`。
 5. **离线归因**：只读取状态为 `closed` 且包含未处理对话的会话，按会话分析后更新 `personality_dimensions`。
 6. **动态创建维度**：LLM 归因发现新性格时，插入新的 `personality_dimensions` 记录。
-7. **世界知识记忆**：从网络检索并提取的 `web_docs` 会同步写入 Chroma `memories` 集合，metadata 包含 `source_type=web`、URL、标题、检索时间与查询词（schema 见上文「落库 metadata schema」），供后续对话检索。
+7. **世界知识记忆**：从网络检索并提取的 `web_docs` 会同步写入 Chroma `memories` 集合，metadata 包含 `source_type=web`、URL、标题、检索时间与查询词（实际发给搜索引擎的取词，schema 见上文「落库 metadata schema」），供后续对话检索。
 8. **人格素材向量库与记忆库**：`personality` 与 `memories` 集合统一使用 jina-embeddings-v2-base-zh（768 维）；jina v2 无前缀要求，文档与查询均按原文嵌入。
 9. **审计**：每次更新写入 `adjustment_logs`，并记录 `session_id`。

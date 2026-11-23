@@ -104,8 +104,9 @@ def _web_memory_chunks(doc: WebDoc) -> list[tuple[str, str]]:
     """把 web 文档切成记忆分片，返回 [(chunk_id, chunk_text), ...]。
 
     切片与哈希统一基于原文（original_content，纯抽取正文不含 title；无原文
-    退化回 page_content）。base_id 由 URL+正文哈希派生（web_chunk_base_id）：
-    同页重抓正文不变 → 片界稳定 → 同 id 原地刷新；正文变化 → base_id 变化 →
+    退化回 page_content）。base_id 由正文哈希派生（web_chunk_base_id，内容寻址，
+    URL 不参与身份）：同正文跨 URL 变体/跨源归并同 id；正文不变 → 片界稳定 →
+    同页重抓幂等回放、同 id 跳过保 recall_count；正文变化 → base_id 变化 →
     全新 id 写入，不会产生孤儿分片。空/纯空白正文不产生任何分片。
     """
     base_text = doc.original_content or doc.page_content
@@ -116,7 +117,7 @@ def _web_memory_chunks(doc: WebDoc) -> list[tuple[str, str]]:
     )
     if not chunks:
         return []
-    base_id = web_chunk_base_id(doc.metadata.url, base_text)
+    base_id = web_chunk_base_id(base_text)
     return [(f"{base_id}:c{i}", chunk) for i, chunk in enumerate(chunks)]
 
 
@@ -950,7 +951,8 @@ class DialogueGraph:
         # add_memory 幂等：同 id 已存在则跳过（保留 recall_count/added_at 等），
         # 同页重抓正文不变时同 id 原地刷新；正文变化则 base_id 变化、新 id 全新
         # 写入，不会产生孤儿分片。
-        retrieval_query = state.get("retrieval_query") or user_input
+        retrieval_query = state.get("search_query") or state.get(
+            "retrieval_query") or user_input
         retrieved_at = datetime.now(timezone.utc).isoformat()
         for doc in web_docs:
             title = doc.metadata.title

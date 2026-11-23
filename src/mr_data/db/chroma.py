@@ -59,9 +59,16 @@ def dialogue_chunk_memory_id(
     )
 
 
-def web_chunk_base_id(url: str, content: str) -> str:
-    """web 记忆分片的 base_id：URL+正文哈希。正文不变 → 片界稳定 → 同页重抓原地刷新。"""
-    return _stable_doc_id("web", url, content)
+def web_chunk_base_id(content: str) -> str:
+    """web 记忆分片的 base_id：内容寻址（正文哈希，URL 不参与身份）。
+
+    同正文跨 URL 变体/跨源归并同 id——web 管道两类文档 URL 口径不一致
+    （抓正文文档是跳转后 URL、透传 snippet 是原始搜索 URL），URL 混哈希会
+    把同页内容分裂成不同 id。正文不变 → 片界稳定 → 同页重抓幂等回放、
+    同 id 跳过保 recall_count 性质不变。已知代价：id 口径变更致历史库旧 id
+    （含 URL 哈希）分片成孤儿，靠 prune_stale_memories 自然消亡。
+    """
+    return _stable_doc_id("web", content)
 
 
 class ChromaStore:

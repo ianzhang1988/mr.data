@@ -229,3 +229,51 @@ def test_log_dialogue_web_memory_query_falls_back_to_user_input(
     stored = chroma_store.memories.get(include=["metadatas"])
     assert len(stored["metadatas"]) >= 1
     assert all(meta["query"] == "用户原始输入" for meta in stored["metadatas"])
+
+
+@pytest.mark.usefixtures("reset_pg_state")
+def test_log_dialogue_web_memory_query_records_search_query(
+    test_session_id, pg, chroma_store
+):
+    """F-22 扩充：metadata.query 记实际发给搜索引擎的取词（search_query 口径），
+
+    与 _retrieve_web 的取值链（search_query → retrieval_query → user_input）对齐，
+    而非记忆库语义查询 retrieval_query。"""
+    pg.create_session(test_session_id)
+
+    graph = DialogueGraph(
+        pg_store=pg,
+        chroma_store=chroma_store,
+        llm=FakeLLMClient(),
+        enable_web_search=False,
+    )
+
+    dimensions = pg.list_dimensions(active_only=True)
+    state = {
+        "session_id": test_session_id,
+        "user_input": "用户原始输入",
+        "retrieval_query": "记忆库语义查询",
+        "search_query": "实际搜索词",
+        "identity": pg.get_identity(),
+        "user_identity": None,
+        "dimensions": dimensions,
+        "selected_dimension_ids": [d.id for d in dimensions if d.id is not None],
+        "personality_docs": [],
+        "memory_docs": [],
+        "messages": [],
+        "web_docs": [
+            WebDoc(
+                page_content="网络资料正文",
+                metadata=WebDocMetadata(url="https://example.com", title="标题"),
+            )
+        ],
+        "inner_monologue": None,
+        "reply": "这是一个测试回复。",
+        "reply_blocks": [ReplyBlock(text="这是一个测试回复。", references=[])],
+    }
+
+    graph._log_dialogue(state)
+
+    stored = chroma_store.memories.get(include=["metadatas"])
+    assert len(stored["metadatas"]) >= 1
+    assert all(meta["query"] == "实际搜索词" for meta in stored["metadatas"])

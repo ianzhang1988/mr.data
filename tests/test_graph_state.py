@@ -129,7 +129,7 @@ def test_web_doc_filtering_not_undone_by_state_merge(
 
     # 改进 76：PG 引用登记粒度为分片，期望登记保留文档的片 id。
     expected_chunk_id = (
-        f"{web_chunk_base_id('http://example.com/planets', '太阳系有八大行星')}:c0"
+        f"{web_chunk_base_id('太阳系有八大行星')}:c0"
     )
     assert web_ref_ids == {expected_chunk_id}
 

@@ -67,13 +67,30 @@ def test_no_sentence_endings_hard_cut_and_restore():
 
 
 def test_web_chunk_base_id_stable_and_content_sensitive():
-    url = "https://example.com/article"
-    id1 = web_chunk_base_id(url, "正文甲")
-    id2 = web_chunk_base_id(url, "正文甲")
-    id3 = web_chunk_base_id(url, "正文乙")
-    assert id1 == id2
-    assert id1 != id3
+    id1 = web_chunk_base_id("正文甲")
+    id2 = web_chunk_base_id("正文甲")
+    id3 = web_chunk_base_id("正文乙")
+    assert id1 == id2  # 同正文重复调用 → 同 id（幂等回放）
+    assert id1 != id3  # 不同正文 → 不同 id（内容寻址）
     assert re.fullmatch(r"web:[0-9a-f]{64}", id1)
+
+
+def test_web_chunk_base_id_ignores_url_variants():
+    """内容寻址：同正文跨 URL 变体（跳转后 URL vs 原始搜索 URL）归并同 id，
+
+    不因 URL 口径不一致分裂成不同 id。"""
+    original = _long_mixed_text(total_chars=1200)
+    doc_redirected = WebDoc(
+        page_content="摘取版", original_content=original,
+        metadata=WebDocMetadata(url="https://example.com/redirected"))
+    doc_search_url = WebDoc(
+        page_content="摘取版", original_content=original,
+        metadata=WebDocMetadata(url="https://example.com/search-url?utm=1"))
+
+    ids_redirected = [cid for cid, _ in _web_memory_chunks(doc_redirected)]
+    ids_search_url = [cid for cid, _ in _web_memory_chunks(doc_search_url)]
+
+    assert ids_redirected == ids_search_url
 
 
 from mr_data.models import WebDoc, WebDocMetadata  # noqa: E402
@@ -111,5 +128,5 @@ def test_web_memory_chunks_fallback_to_page_content():
 
     assert chunks
     assert [cid for cid, _ in chunks] == [
-        f"{web_chunk_base_id(url, text)}:c{i}" for i in range(len(chunks))
+        f"{web_chunk_base_id(text)}:c{i}" for i in range(len(chunks))
     ]

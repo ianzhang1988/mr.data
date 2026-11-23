@@ -131,8 +131,9 @@ class Settings(BaseSettings):
     memory_relevance_filter_max_tokens: int = 32768
 
     # 对话记忆分段（离线写入记忆向量库）
-    # 字符预算口径：中文保守估计 1 字 ≈ 1 token，且需容纳段首 overlap 行
-    # （约一轮对话），故预算取嵌入截断窗口 embedding_max_tokens 的 ~75%。
+    # 字符预算口径：中文保守估计 1 字 ≈ 1 token，预算取嵌入截断窗口
+    # embedding_max_tokens 的 ~78%（400/512）留通用余量；段首 overlap 行
+    # 已计入预算（chunking.chunk_dialogue_logs 保证段内容严格 ≤ 预算）。
     memory_dialogue_chunk_chars: int = 400         # 每段字符预算
     memory_dialogue_chunk_overlap_lines: int = 2   # 段间重叠行数（约一轮对话）
 

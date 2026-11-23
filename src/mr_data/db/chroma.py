@@ -329,7 +329,19 @@ class ChromaStore:
         docs = []
         for i in range(len(result["ids"][0])):
             metadata = result["metadatas"][0][i]
-            parsed = PersonalityDocMetadata.from_chroma_metadata(metadata)
+            try:
+                parsed = PersonalityDocMetadata.from_chroma_metadata(metadata)
+            except ValidationError:
+                # Tolerate dirty docs (e.g. a bad source_type restored verbatim
+                # from a backup): skip the doc instead of failing the round.
+                logger.warning(
+                    "Skipped personality doc with invalid Chroma metadata",
+                    extra={
+                        "event": "retrieve.personality_doc_skipped",
+                        "details": {"doc_id": result["ids"][0][i]},
+                    },
+                )
+                continue
             # Return the agent utterance as page_content, while preserving the
             # full context in metadata for callers that need it.
             docs.append(

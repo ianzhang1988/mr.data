@@ -170,6 +170,52 @@ def test_chroma_personality_context(chroma_store):
     assert docs[0].metadata.context
 
 
+def _raw_add_personality(store, doc_id, utterance, source_type, fake_embedding):
+    """Bare-inject a personality doc, bypassing add_personality_event's validation."""
+    store.personality.add(
+        ids=[doc_id],
+        documents=[utterance],
+        embeddings=[fake_embedding([utterance])[0]],
+        metadatas=[
+            {
+                "utterance": utterance,
+                "context": "",
+                "speaker": "assistant",
+                "dimension_ids": "1",
+                "source_type": source_type,
+                "source_id": "raw:1",
+            }
+        ],
+    )
+
+
+def test_query_personality_skips_dirty_source_type_doc(chroma_store, fake_embedding, caplog, monkeypatch):
+    from conftest import capture_events, open_log_propagation
+
+    store = chroma_store
+    event = PersonalityEvent(content="合法事件", dimension_ids=[1], source_type="event")
+    good_id = store.add_personality_event(event)
+    _raw_add_personality(store, "raw:dirty", "脏文档", "bogus", fake_embedding)
+
+    open_log_propagation(caplog, monkeypatch, "mr_data.chroma")
+    with caplog.at_level(logging.WARNING, logger="mr_data.chroma"):
+        docs = store.query_personality("事件", top_k=5)
+
+    assert [d.id for d in docs] == [good_id]
+    skipped = capture_events(caplog, "retrieve.personality_doc_skipped")
+    assert len(skipped) == 1
+    assert skipped[0].details["doc_id"] == "raw:dirty"
+
+
+def test_query_personality_all_dirty_returns_empty(chroma_store, fake_embedding):
+    store = chroma_store
+    _raw_add_personality(store, "raw:dirty", "脏文档", "bogus", fake_embedding)
+
+    docs = store.query_personality("脏文档", top_k=5)
+
+    assert docs == []
+
+
 @pytest.mark.parametrize("memory_form", ["dialogue", "web"])
 def test_prune_stale_memories(chroma_store, memory_form):
     from datetime import datetime, timedelta, timezone

@@ -42,6 +42,9 @@ def chunk_dialogue_logs(
 
     单行超预算时行内切分（见 _split_overlong_line），切出的片段共享同一
     log id——对应分段的 first/last_dialogue_log_id 均为该 log id。
+
+    字符预算口径：段首 overlap 行与行间换行符均计入预算，段内容（含
+    overlap）严格 ≤ max_chars，超窗文本不会被嵌入模型静默截断。
     """
     sorted_logs = sorted(logs, key=lambda x: (x.created_at is None, x.created_at or datetime.min, x.id or 0))
     lines = [
@@ -58,11 +61,11 @@ def chunk_dialogue_logs(
     chunks: list[DialogueChunk] = []
     cur_lines: list[str] = []  # 当前段的全部行（含 overlap 前缀）
     cur_ids: list[Any] = []  # 当前段实际覆盖的 log id（不含 overlap 行）
-    cur_chars = 0  # 实际覆盖行的字符预算（不含 overlap 行）
+    cur_chars = 0  # 当前段内容字符预算（含段首 overlap 行与行间换行符）
 
     for line, log_id in lines:
-        # 当前段已有覆盖行且加入下一行会超预算时关闭当前段。
-        if cur_ids and cur_chars + len(line) > max_chars:
+        # 当前段已有覆盖行且加入下一行（含行间换行符）会超预算时关闭当前段。
+        if cur_ids and cur_chars + len(line) + 1 > max_chars:
             chunks.append(
                 DialogueChunk(
                     content="\n".join(cur_lines),
@@ -71,12 +74,18 @@ def chunk_dialogue_logs(
                     last_dialogue_log_id=cur_ids[-1],
                 )
             )
+            # 段首 overlap 行计入字符预算：结转末 overlap_lines 行；若加入
+            # 任一新行都会超预算（如多条近预算长行片段），逐级丢弃最旧的
+            # overlap 行直至可容纳，保证段内容严格 ≤ max_chars。
             cur_lines = cur_lines[-overlap_lines:] if overlap_lines > 0 else []
             cur_ids = []
-            cur_chars = 0
+            cur_chars = sum(len(l) for l in cur_lines) + max(len(cur_lines) - 1, 0)
+            while cur_lines and cur_chars + len(line) + 1 > max_chars:
+                cur_lines.pop(0)
+                cur_chars = sum(len(l) for l in cur_lines) + max(len(cur_lines) - 1, 0)
         cur_lines.append(line)
         cur_ids.append(log_id)
-        cur_chars += len(line)
+        cur_chars += len(line) + (1 if len(cur_lines) > 1 else 0)
 
     if cur_ids:
         chunks.append(

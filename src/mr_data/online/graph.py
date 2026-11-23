@@ -549,30 +549,6 @@ class DialogueGraph:
             )
             docs = []
 
-        recall_doc_ids = [doc.id for doc in docs]
-        if recall_doc_ids:
-            now = datetime.now(timezone.utc).isoformat()
-            try:
-                # dialogue 与 web 记忆统一计数：recall_count+1 并刷新
-                # last_recalled_at（prune 超时基准）；web 的这两个字段是
-                # WebMemoryMetadata extra 字段，用 getattr 容错缺失场景。
-                found_ids = self.chroma.increment_memory_recall(recall_doc_ids)
-                # Reflect the updated recall_count in the state docs passed downstream.
-                # 只补丁实际命中（found_ids）的文档，与 Chroma 侧计数对齐。
-                for doc in docs:
-                    if doc.id in found_ids:
-                        doc.metadata.recall_count = getattr(doc.metadata, "recall_count", 0) + 1
-                        doc.metadata.last_recalled_at = now
-            except Exception as exc:
-                # 召回计数是辅助信号，失败不影响已检索到的记忆参与本轮对话。
-                self.logger.warning(
-                    "Memory recall increment failed; keeping retrieved docs",
-                    extra={
-                        "event": "retrieve.memory_recall_increment_failed",
-                        "session_id": state["session_id"],
-                        "details": {"error": str(exc), "doc_ids": recall_doc_ids},
-                    },
-                )
         self.logger.info(
             "Retrieved memories",
             extra={
@@ -586,6 +562,8 @@ class DialogueGraph:
     def _filter_memory_docs(self, state: DialogueState) -> DialogueState:
         docs = state.get("memory_docs", [])
         if not docs or not settings.enable_memory_relevance_filter:
+            # filter 关闭或无可过滤内容：全部原样放行，统一计数。
+            self._count_memory_recall(docs, state["session_id"])
             return {**state, "memory_docs": docs}
 
         user_input = state["user_input"]
@@ -634,6 +612,10 @@ class DialogueGraph:
         if not filtered and docs:
             filtered = docs
 
+        # 改进 107 L1：recall 计数挪到相关性过滤之后，只对实际进入
+        # prompt 的记忆计数，避免被过滤的垃圾记忆攒召回免疫。
+        self._count_memory_recall(filtered, state["session_id"])
+
         self.logger.info(
             "Filtered memory docs",
             extra={
@@ -643,6 +625,34 @@ class DialogueGraph:
             },
         )
         return {**state, "memory_docs": filtered}
+
+    def _count_memory_recall(self, docs, session_id: str) -> None:
+        """对进入 prompt 的记忆统一计数：recall_count+1 并刷新
+        last_recalled_at（prune 超时基准）；同时补丁内存文档。失败只 warning。"""
+        recall_doc_ids = [doc.id for doc in docs]
+        if not recall_doc_ids:
+            return
+        now = datetime.now(timezone.utc).isoformat()
+        try:
+            # dialogue 与 web 记忆统一计数；web 的这两个字段是
+            # WebMemoryMetadata extra 字段，用 getattr 容错缺失场景。
+            found_ids = self.chroma.increment_memory_recall(recall_doc_ids)
+            # Reflect the updated recall_count in the state docs passed downstream.
+            # 只补丁实际命中（found_ids）的文档，与 Chroma 侧计数对齐。
+            for doc in docs:
+                if doc.id in found_ids:
+                    doc.metadata.recall_count = getattr(doc.metadata, "recall_count", 0) + 1
+                    doc.metadata.last_recalled_at = now
+        except Exception as exc:
+            # 召回计数是辅助信号，失败不影响已检索到的记忆参与本轮对话。
+            self.logger.warning(
+                "Memory recall increment failed; keeping retrieved docs",
+                extra={
+                    "event": "retrieve.memory_recall_increment_failed",
+                    "session_id": session_id,
+                    "details": {"error": str(exc), "doc_ids": recall_doc_ids},
+                },
+            )
 
     def _assemble_and_generate(self, state: DialogueState) -> DialogueState:
         identity = state.get("identity")

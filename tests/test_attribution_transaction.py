@@ -233,6 +233,15 @@ def test_rollback_does_not_touch_chroma(
     assert dim.active is False
     assert len(pg.get_dialogue_vector_refs_by_dimension(1)) == 0
     assert doc_id not in chroma_store.get_personality_event_ids_by_dimension(1)
+    # D-88：purge 只置 NULL 保留行与快照，不 DELETE——行数不减、dimension_ids 全 NULL
+    with pg._cursor() as cur:
+        cur.execute(
+            "SELECT count(*) AS total, count(dimension_ids) AS with_dim "
+            "FROM dialogue_vector_refs"
+        )
+        row = cur.fetchone()
+    assert row["total"] == 1
+    assert row["with_dim"] == 0
 
 @pytest.mark.parametrize("failing_chroma_op", ["purge", "add"])
 def test_purge_failure_does_not_fail_committed_session(

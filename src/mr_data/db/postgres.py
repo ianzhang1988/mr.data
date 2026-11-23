@@ -821,14 +821,20 @@ class PostgresStore:
                     refs.append(DialogueVectorRef.model_validate(row))
             return refs
 
-    def delete_dialogue_vector_refs_by_dimension(self, dimension_id: int) -> None:
+    def nullify_dialogue_vector_refs_by_dimension(self, dimension_id: int) -> None:
+        """维度 purge 时把命中行的 dimension_ids 置 NULL：行与内容快照保留
+        （D-88，refs 行是历史完整记录，不做 prune 连带 DELETE）。
+        置 NULL 后 getter 的 `dimension_ids IS NOT NULL` 过滤天然不再命中，
+        故二次调用本方法无副作用。"""
         refs = self.get_dialogue_vector_refs_by_dimension(dimension_id)
         if not refs:
             return
         with self._cursor(commit=True) as cur:
             for ref in refs:
                 cur.execute(
-                    "DELETE FROM dialogue_vector_refs WHERE id = %s", (ref.id,))
+                    "UPDATE dialogue_vector_refs SET dimension_ids = NULL WHERE id = %s",
+                    (ref.id,),
+                )
 
     def insert_adjustment(self, adj: AdjustmentLog) -> None:
         with self._cursor(commit=True) as cur:

@@ -147,10 +147,27 @@ def test_retrieve_memories_failure_returns_empty_docs(chroma_store, monkeypatch)
     assert result["memory_docs"] == []
 
 
-def test_retrieve_memories_recall_increment_failure_keeps_docs(
+def _stub_relevance_filter(graph, monkeypatch, doc_count, relevant_indices):
+    """stub llm.chat_structured：对 MemoryRelevanceFilterResult 返回指定相关序号，
+    并打开 settings.enable_memory_relevance_filter。"""
+
+    def _fake(system, prompt, response_format, temperature=0.2):
+        assert response_format.__name__ == "MemoryRelevanceFilterResult"
+        return {
+            "results": [
+                {"index": i, "is_relevant": i in relevant_indices}
+                for i in range(doc_count)
+            ]
+        }
+
+    monkeypatch.setattr(graph.llm, "chat_structured", _fake)
+    monkeypatch.setattr(settings, "enable_memory_relevance_filter", True)
+
+
+def test_filter_memories_recall_increment_failure_keeps_docs(
     chroma_store, monkeypatch
 ):
-    """increment_memory_recall 抛异常时已检索到的记忆仍返回，recall_count 不变。"""
+    """increment_memory_recall 抛异常时已通过过滤的记忆仍返回，recall_count 不变。"""
     from mr_data.models import DialogueMemoryMetadata, MemoryDoc
 
     graph = _make_graph(chroma_store)
@@ -159,8 +176,7 @@ def test_retrieve_memories_recall_increment_failure_keeps_docs(
         page_content="过往对话片段",
         metadata=DialogueMemoryMetadata(session_id="old-session"),
     )
-
-    monkeypatch.setattr(chroma_store, "query_memories", lambda *a, **k: [doc])
+    _stub_relevance_filter(graph, monkeypatch, doc_count=1, relevant_indices={0})
 
     def _boom(*args, **kwargs):
         raise RuntimeError("recall increment failed")
@@ -170,16 +186,15 @@ def test_retrieve_memories_recall_increment_failure_keeps_docs(
     state = {
         "session_id": "test-session",
         "user_input": "测试输入",
-        "memory_query": "测试记忆查询",
-        "retrieval_query": "测试记忆查询",
+        "memory_docs": [doc],
     }
-    result = graph._retrieve_memories(state)
+    result = graph._filter_memory_docs(state)
 
     assert result["memory_docs"] == [doc]
     assert result["memory_docs"][0].metadata.recall_count == 0
 
 
-def test_retrieve_memories_counts_web_recall(chroma_store, monkeypatch):
+def test_filter_memories_counts_web_recall(chroma_store, monkeypatch):
     """web 记忆命中同样接入召回计数：increment 收到 web id，state 内 doc 的
     recall_count/last_recalled_at 被刷新（prune 超时基准）。"""
     from mr_data.models import MemoryDoc, WebMemoryMetadata
@@ -190,8 +205,7 @@ def test_retrieve_memories_counts_web_recall(chroma_store, monkeypatch):
         page_content="[网络资料] 标题\n内容",
         metadata=WebMemoryMetadata(url="https://example.com", title="标题"),
     )
-
-    monkeypatch.setattr(chroma_store, "query_memories", lambda *a, **k: [doc])
+    _stub_relevance_filter(graph, monkeypatch, doc_count=1, relevant_indices={0})
 
     captured = {}
 
@@ -205,10 +219,9 @@ def test_retrieve_memories_counts_web_recall(chroma_store, monkeypatch):
     state = {
         "session_id": "test-session",
         "user_input": "测试输入",
-        "memory_query": "测试记忆查询",
-        "retrieval_query": "测试记忆查询",
+        "memory_docs": [doc],
     }
-    result = graph._retrieve_memories(state)
+    result = graph._filter_memory_docs(state)
 
     assert captured["doc_ids"] == ["web:abc"]
     meta = result["memory_docs"][0].metadata
@@ -256,7 +269,7 @@ def test_retrieve_events_log_effective_query(chroma_store, monkeypatch, caplog):
     assert memory[0].details["query"] == "改写后的记忆词"
 
 
-def test_retrieve_memories_recall_patch_only_found_ids(chroma_store, monkeypatch):
+def test_filter_memories_recall_patch_only_found_ids(chroma_store, monkeypatch):
     """F-20：increment_memory_recall 返回实际命中集合 found_ids，内存补丁只给
     命中文档 +1；未命中（如存储中已不存在）的文档 recall_count 保持原值。"""
     from mr_data.models import DialogueMemoryMetadata, MemoryDoc
@@ -274,8 +287,8 @@ def test_retrieve_memories_recall_patch_only_found_ids(chroma_store, monkeypatch
             metadata=DialogueMemoryMetadata(session_id="old-session"),
         ),
     ]
+    _stub_relevance_filter(graph, monkeypatch, doc_count=2, relevant_indices={0, 1})
 
-    monkeypatch.setattr(chroma_store, "query_memories", lambda *a, **k: docs)
     # 模拟 Chroma 实际命中集合：只命中 mem:hit（mem:miss 在库中已不存在）。
     monkeypatch.setattr(
         chroma_store, "increment_memory_recall", lambda doc_ids: ["mem:hit"]
@@ -284,14 +297,60 @@ def test_retrieve_memories_recall_patch_only_found_ids(chroma_store, monkeypatch
     state = {
         "session_id": "test-session",
         "user_input": "测试输入",
-        "memory_query": "测试记忆查询",
-        "retrieval_query": "测试记忆查询",
+        "memory_docs": docs,
     }
-    result = graph._retrieve_memories(state)
+    result = graph._filter_memory_docs(state)
 
     by_id = {doc.id: doc for doc in result["memory_docs"]}
     assert by_id["mem:hit"].metadata.recall_count == 1
     assert by_id["mem:hit"].metadata.last_recalled_at
     assert by_id["mem:miss"].metadata.recall_count == 0
     assert not by_id["mem:miss"].metadata.last_recalled_at
+
+
+def test_filter_memories_recall_counts_only_survivors(chroma_store, monkeypatch):
+    """改进 107 L1 回归：检索出 2 条、filter 丢弃 1 条后，被丢弃 doc 的
+    recall_count 不增（Chroma 侧与内存侧均不变），幸存者 +1 且
+    last_recalled_at 刷新。"""
+    from mr_data.models import DialogueMemoryMetadata
+
+    graph = _make_graph(chroma_store)
+    chroma_store.add_memory(
+        "old-session", "我喜欢的颜色是蓝色",
+        metadata=DialogueMemoryMetadata(session_id="old-session"),
+    )
+    chroma_store.add_memory(
+        "old-session", "今天天气很好",
+        metadata=DialogueMemoryMetadata(session_id="old-session"),
+    )
+    docs = chroma_store.query_memories("颜色", top_k=10)
+    assert len(docs) == 2
+    _stub_relevance_filter(graph, monkeypatch, doc_count=2, relevant_indices={0})
+
+    state = {
+        "session_id": "test-session",
+        "user_input": "你喜欢什么颜色",
+        "memory_docs": docs,
+    }
+    result = graph._filter_memory_docs(state)
+
+    survivors = result["memory_docs"]
+    assert len(survivors) == 1
+    survivor_id = survivors[0].id
+    dropped_id = next(d.id for d in docs if d.id != survivor_id)
+
+    # 内存侧：幸存者 +1 刷新，被丢弃者原值。
+    assert survivors[0].metadata.recall_count == 1
+    assert survivors[0].metadata.last_recalled_at
+    dropped = next(d for d in docs if d.id == dropped_id)
+    assert dropped.metadata.recall_count == 0
+    assert not dropped.metadata.last_recalled_at
+
+    # Chroma 侧：被丢弃 doc 未计数，幸存者计数 +1。
+    raw = chroma_store.memories.get(ids=[survivor_id, dropped_id], include=["metadatas"])
+    stored = dict(zip(raw["ids"], raw["metadatas"]))
+    assert stored[survivor_id]["recall_count"] == 1
+    assert stored[survivor_id].get("last_recalled_at")
+    assert stored[dropped_id].get("recall_count", 0) == 0
+    assert not stored[dropped_id].get("last_recalled_at")
 

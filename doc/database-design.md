@@ -175,7 +175,7 @@ CREATE INDEX idx_dialogue_attribution_status ON dialogue_logs(attribution_status
 | `vector_doc_id` | TEXT | Chroma 中的文档 ID 或网络结果 ID |
 | `source_type` | TEXT | `line`、`event`、`evidence`、`web` 或 `dialogue` |
 | `content` | TEXT | 向量库/网络返回的文本快照 |
-| `dimension_ids` | TEXT | 该素材关联的维度 ID，逗号分隔仅为序列化形态。契约：人格素材（event/evidence）恒单个——一篇文档只属一个维度（offline-attribution.md #4 单维不变式）；line 与记忆素材（web/dialogue）恒空 |
+| `dimension_ids` | TEXT | 该素材关联的维度 ID，逗号分隔仅为序列化形态。契约：人格素材（event/evidence）恒单个——一篇文档只属一个维度（offline-attribution.md #4 单维不变式）；line 与记忆素材（web/dialogue）恒空。维度 purge 时置 NULL 保留行（D-88） |
 | `created_at` | TIMESTAMPTZ | 创建时间 |
 
 - 一条助手回复可对应多条向量素材记录。
@@ -203,7 +203,7 @@ CREATE INDEX idx_vector_ref_dialogue ON dialogue_vector_refs(dialogue_log_id);
 | 值 | 含义 | 写入位置 | 存储 |
 |------|------|----------|------|
 | `line` | ingest 的台词素材 | `cli.py`（`mr-data ingest`） | Chroma `personality` |
-| `event` | 离线归因的事件摘要 | `offline/attribution.py` | Chroma `personality` + PG `adjustment_logs.event_summary` |
+| `event` | 离线归因的事件摘要 | `offline/attribution.py` | Chroma `personality` + PG `adjustment_logs.event_summary` + 本表 |
 | `evidence` | 离线归因的证据片段 | `offline/attribution.py` | Chroma `personality` + 本表 |
 | `web` | 网络检索资料 | `online/search_providers.py`、`online/graph.py` | Chroma `memories` + 本表 |
 | `dialogue` | 会话分块沉淀的记忆（离线沉淀）+ 在线召回的记忆素材（段/旧片） | `offline/attribution.py`、`online/graph.py`（`_log_dialogue` 登记过滤后进入 prompt 的 memory_docs） | Chroma `memories` + 本表（在线召回登记） |
@@ -213,7 +213,7 @@ CREATE INDEX idx_vector_ref_dialogue ON dialogue_vector_refs(dialogue_log_id);
 1. **值域按集合划分**：`personality` 集合只会出现 `line/event/evidence`，`memories` 集合只会出现 `web/dialogue`；本表五值皆可能出现——`dialogue` 行来自在线管道对召回 memory_docs 的登记（`graph.py _log_dialogue`，改进 88），dimension_ids 恒空（落库 NULL），不参与维度 purge。
 2. **存储侧强校验**：`PersonalityEvent.source_type` 与 `DialogueVectorRef.source_type` 使用上述 Literal 别名，非规范值在模型构造时即报错。新写入路径必须复用这些别名，禁止字面量扩散。
 3. **LLM 边界宽松**：`ReplyReference.source_type`（回复引用）保持自由 `str`——该值由系统按检索结果覆盖填充（`graph.py` 的 `known_refs`），LLM 输出仅供参考，不做强校验以避免小模型输出不规范导致整个回复解析失败。
-4. **读取路径**：`chroma.prune_stale_memories` 覆盖 `dialogue` 与 `web` 两类（超时基准 `last_recalled_at`，dialogue 回退 `added_at`、web 回退 `retrieved_at`）；id 口径变更（如 web 片 id 去 URL 化）产生的历史孤儿分片也靠其自然消亡；graph 在线召回对两类记忆统一递增 recall_count 并刷新 `last_recalled_at`（dialogue 走模型读-改-写、web 走裸 dict 容错）；离线归因的 `_purge_dimension_vectors` 依赖本表回溯 `personality` 集合文档。
+4. **读取路径**：`chroma.prune_stale_memories` 覆盖 `dialogue` 与 `web` 两类（超时基准 `last_recalled_at`，dialogue 回退 `added_at`、web 回退 `retrieved_at`）；id 口径变更（如 web 片 id 去 URL 化）产生的历史孤儿分片也靠其自然消亡；graph 在线召回对两类记忆统一递增 recall_count 并刷新 `last_recalled_at`（dialogue 走模型读-改-写、web 走裸 dict 容错）；离线归因的 `_purge_dimension_vectors` 依赖本表回溯 `personality` 集合文档，回溯后行保留置 NULL（D-88）。
 
 ---
 

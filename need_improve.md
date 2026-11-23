@@ -15,13 +15,13 @@
 暂无。
 
 # 已完成的改进项
-（保留最近三条，完成的条目放到 finished_improvement.md 中归档；35-102 已迁移归档）
+（保留最近三条，完成的条目放到 finished_improvement.md 中归档；35-104 已迁移归档）
+
+107. ✅ pending_decisions.md L1/L2/L3 三条：recall_count 计数挪到相关性过滤之后（只给进入 prompt 的记忆 +1，免疫信号不再被垃圾记忆污染）；维度 purge 改 refs 行 dimension_ids 置 NULL 保留审计行与快照（对齐 D-88）；event 人格文档登记 PG refs（复用 evidence 路径 + seen_events 去重）。详见 finished_improvement.md #107。
 
 106. ✅ pending_decisions.md D.18/D.19/D.20 三条：LLM 结构化输出三级降级链（parse→json_object→prompt，每轮重探，收窄 APIError 捕获）；_compress_text 硬化（token 回验硬截+出错路径硬截头不回原文）；界面卫生批（评分拒 bool、rich 转义约 25 处、--show-references 人类可读渲染）。详见 finished_improvement.md #106。
 
 105. ✅ pending_decisions.md C.11/C.13 两条：崩溃遗留 active 会话启动自动恢复（TUI 续用最新 active 直接复用 id、其余置 closed 不问评分；server lifespan 启动清扫全部 active；删 chat --session-id 与 _ensure_session）+ failed_sessions 口径补 LLM 失败分支、never_in_transcript 死字段移除。详见 finished_improvement.md #105。
-
-104. ✅ pending_decisions.md B.8/B.9 两条：web 记忆 id 去 URL 化（`web_chunk_base_id(正文)` 内容寻址，同正文跨 URL 变体/跨源归并同 id，历史孤儿分片靠 prune 自然消亡）+ `WebMemoryMetadata.query` 改记实际搜索词（search_query → retrieval_query → user_input 口径，与 `_retrieve_web` 对齐）。详见 finished_improvement.md #104。
 
 # 未来可选增强（计划中）
 

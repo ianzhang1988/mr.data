@@ -152,7 +152,7 @@ dim> /quit
 
 1. **PG 行**：删 `personality_dimensions` 行（store 层 `delete_dimension`，core 拒绝、仅 active=False 可删）。
 2. **PG 引用**：`dialogue_dimension_refs` 由 FK ON DELETE CASCADE 自动清理；`adjustment_logs.dimension_id` 的 FK 无级联动作，由 store 层在删行前显式删除其行（返回条数，供删除前展示与审计日志）。
-3. **Chroma 残留**：metadata `dimension_ids` 含该 id 的文档需清除——复用引擎停用路径的 purge 函数（`purge_dimension_vectors`，已抽为 `mr_data.offline.attribution` 的共用函数，引擎与模式两条路径同一实现），保证无悬挂 dimension_ids，顺带兜底引擎 purge 失败的历史残留（引擎 purge 失败仅 warning 不回滚）。
+3. **Chroma 残留**：metadata `dimension_ids` 含该 id 的文档需清除——复用引擎停用路径的 purge 函数（`purge_dimension_vectors`，已抽为 `mr_data.offline.attribution` 的共用函数，引擎与模式两条路径同一实现），保证无悬挂 dimension_ids，顺带兜底引擎 purge 失败的历史残留（引擎 purge 失败仅 warning 不回滚）；refs 行置 NULL 保留（D-88），不被连带删除。
 
 删除前必须展示：维度描述、计数、PG 引用数、预计 Chroma 清理量，经双重确认（y/N + 重输 id）后执行。
 

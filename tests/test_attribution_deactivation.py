@@ -126,6 +126,15 @@ def test_ratio_and_min_samples_trigger_deactivation_and_purge(
     assert dim.failure_count == 7
     assert len(pg.get_dialogue_vector_refs_by_dimension(1)) == 0
     assert doc_id not in chroma_store.get_personality_event_ids_by_dimension(1)
+    # D-88：purge 只置 NULL 保留行与快照，不 DELETE——行数不减、dimension_ids 全 NULL
+    with pg._cursor() as cur:
+        cur.execute(
+            "SELECT count(*) AS total, count(dimension_ids) AS with_dim "
+            "FROM dialogue_vector_refs"
+        )
+        row = cur.fetchone()
+    assert row["total"] == 1
+    assert row["with_dim"] == 0
 
 
 def test_insufficient_samples_avoid_deactivation(

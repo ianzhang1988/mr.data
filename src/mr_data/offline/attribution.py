@@ -48,14 +48,15 @@ class AttributionResult(BaseModel):
 
 def purge_dimension_vectors(pg: PostgresStore, chroma: ChromaStore, dimension_id: int) -> None:
     """清除某维度在 Chroma personality 集合的全部向量子文档（两阶段：
-    先按 PG refs 追踪删除，再兜底扫描 metadata dimension_ids 残留）。
+    追踪删除 Chroma 向量并将 refs 行 dimension_ids 置 NULL
+    （行与快照保留，D-88），再兜底扫描 metadata dimension_ids 残留）。
     模块级函数，引擎淘汰与维度编辑模式删除共用（改进 90 抽取）。"""
     # Remove docs tracked via Postgres refs first.
     refs = pg.get_dialogue_vector_refs_by_dimension(dimension_id)
     doc_ids = list({ref.vector_doc_id for ref in refs})
     if doc_ids:
         chroma.delete_personality_events(doc_ids)
-    pg.delete_dialogue_vector_refs_by_dimension(dimension_id)
+    pg.nullify_dialogue_vector_refs_by_dimension(dimension_id)
 
     # Fallback: remove any remaining personality docs referencing this dimension
     # (e.g. evidence added without a Postgres ref or manually seeded lines).
@@ -664,6 +665,9 @@ class AttributionEngine:
         # 同轮证据去重（fix F-27）：同一 (target_log_id, dim_id, snippet) 跨 delta
         # 也只登记一次，避免重复 INSERT vector_refs 与 Chroma 同 id 冲突。
         seen_evidence: set[tuple[int, int, str]] = set()
+        # 同轮事件去重（对齐 evidence 的 F-27 语义）：同一 (target_log_id,
+        # dim_id, summary) 跨 delta 也只登记一次，避免重复 INSERT vector_refs。
+        seen_events: set[tuple[int, int, str]] = set()
         for delta in result.deltas:
             dim_id = delta.dimension_id
             if dim_id is None and delta.new_dimension_description:
@@ -753,15 +757,31 @@ class AttributionEngine:
             # Persist high-level event summary if provided.
             # 这里是对pg中存在的维度，记录了维度的实际使用过程，作为后续性格的参考
             if delta.event_summary and target_log_id is not None:
-                pending_events.append(
-                    PersonalityEvent(
-                        id=event_doc_id(target_log_id, dim_id, delta.event_summary),
-                        content=delta.event_summary,
-                        dimension_ids=[dim_id],
-                        source_type="event",
-                        source_id=str(target_log_id),
+                key = (target_log_id, dim_id, delta.event_summary)
+                if key not in seen_events:
+                    seen_events.add(key)
+                    doc_id = event_doc_id(target_log_id, dim_id, delta.event_summary)
+                    pending_events.append(
+                        PersonalityEvent(
+                            id=doc_id,
+                            content=delta.event_summary,
+                            dimension_ids=[dim_id],
+                            source_type="event",
+                            source_id=str(target_log_id),
+                        )
                     )
-                )
+                    self.pg.insert_dialogue_vector_refs(
+                        target_log_id,
+                        [
+                            DialogueVectorRef(
+                                dialogue_log_id=target_log_id,
+                                vector_doc_id=doc_id,
+                                source_type="event",
+                                content=delta.event_summary,
+                                dimension_ids=[dim_id],
+                            )
+                        ],
+                    )
             elif delta.event_summary:
                 self.logger.info(
                     "Event summary skipped: no valid target dialogue log id",

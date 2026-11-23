@@ -30,6 +30,7 @@
 - 结论：不清理。refs 定义为「历史过程的完整记录」：行的价值由 content 原文快照承担，`vector_doc_id` 只是出处指针而非存活对账键；级联删除只增两库耦合与写路径，无信息收益。
 - 依据：用户拍板——「既然保留了原文，清理没有任何实际意义，反而是负担；语义上 PG 是历史过程的完整记录」
 - 影响：① 消费方按 `vector_doc_id` 跳转前必须容忍目标不存在（防御姿态同 Chroma 存储序契约）；② prune 无需反向清 PG；③ 行的生命周期跟随所属 assistant 日志（FK ON DELETE CASCADE），不被 prune 提前清除；④ memory-and-retrieval #6 的「对账断裂」定性撤销，memory_docs 缺口收窄为「未登记」本身
+- 对齐记录：维度 purge 于 2026-11 对齐本裁决（原实现误连带 DELETE refs 行；改进 107 改为 dimension_ids 置 NULL、行与快照保留）。
 
 ## D-89 标注系统随审核完成退役
 

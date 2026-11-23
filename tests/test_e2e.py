@@ -233,9 +233,18 @@ def test_dimension_failure_threshold_purges_vectors(fake_llm, test_session_id, p
     assert dim is not None
     assert dim.active is False
 
-    # Vector refs tied to dimension 1 should be removed.
+    # Vector refs tied to dimension 1 should no longer be hit by the dimension,
+    # while rows are retained with dimension_ids NULL (D-88).
     refs = pg.get_dialogue_vector_refs_by_dimension(1)
     assert len(refs) == 0
+    with pg._cursor() as cur:
+        cur.execute(
+            "SELECT count(*) AS total, count(dimension_ids) AS with_dim "
+            "FROM dialogue_vector_refs"
+        )
+        row = cur.fetchone()
+    assert row["total"] == 1
+    assert row["with_dim"] == 0
 
     # The pre-seeded evidence doc should also be gone from Chroma.
     remaining = chroma_store.get_personality_event_ids_by_dimension(1)

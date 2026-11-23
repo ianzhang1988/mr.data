@@ -78,10 +78,10 @@ web **管道文档**（web 子管道内流转的 WebDoc）身份即 metadata.url
 
 **本节回答：检索命中后系统记什么、这些数字驱动什么。**
 
-- 在线 `_retrieve_memories` 命中后统一调 `increment_memory_recall`：dialogue 与 web 都计数（recall_count+1、刷新 last_recalled_at）。
+- 在线 `_filter_memory_docs`（相关性过滤）之后，对实际进入 prompt 的记忆统一调 `increment_memory_recall`：dialogue 与 web 都计数（recall_count+1、刷新 last_recalled_at）。被过滤丢弃的记忆不计数，避免攒召回免疫。宿主在 filter 而非 `_retrieve_memories`（改进 107 L1）。
 - **写回按返回 ids 对齐（Chroma 顺序契约）**：`get(ids=[...])` 返回的是存储序，与请求序无关——任何「按位置把返回的 metadata 配对回请求 id」的写法都是 bug（字段张冠李戴）。**做法**：配对一律以返回的 `ids` 数组为键（`increment_memory_recall` 即以 `found_ids` 对齐写回的范例，新写入路径照此办理）；请求中存在但返回中缺失的 id 跳过并 warning（`chroma.recall_increment_missing_ids`），不抛异常打断对话。
 - **双路径实现**：dialogue 经 `DialogueMemoryMetadata` 模型读-改-写；web 的 recall_count/last_recalled_at 是 `WebMemoryMetadata` 的 extra 字段，走裸 dict 容错路径。功能等价，统一化未做（实现卫生项，非语义问题）。
-- **内存补丁**：计数写库后，state 内文档的 recall_count/last_recalled_at 就地 +1 刷新，保证下游 prompt 渲染与 pruning 看到的是新值。补丁范围以 `increment_memory_recall` 返回的 `found_ids`（实际命中者）为准——已被删的 id 不在补丁集合内，不重复 +1。
+- **内存补丁**：计数写库后，state 内（`_filter_memory_docs` 尾部）文档的 recall_count/last_recalled_at 就地 +1 刷新，保证下游 prompt 渲染与 pruning 看到的是新值。补丁范围以 `increment_memory_recall` 返回的 `found_ids`（实际命中者）为准——已被删的 id 不在补丁集合内，不重复 +1。
 - 计数失败的降级：recall 计数是辅助信号，increment 失败只 warning，已检索到的记忆照常参与本轮对话。
 
 这些数字驱动修剪（#5）；维度计数（success/failure）是 PG 侧的另一套数字，驱动维度淘汰，见 [offline-attribution.md](offline-attribution.md#3)，勿混淆。
@@ -105,7 +105,7 @@ web **管道文档**（web 子管道内流转的 WebDoc）身份即 metadata.url
 
 **本节回答：向量库与结构数据之间靠什么表互相对账。**
 
-- `dialogue_vector_refs`：素材引用登记表，**设计契约：记录本轮进入 prompt 的全部素材**——人格素材（按 doc）、记忆素材 memory_docs（dialogue 段按段、web 旧片按片）、本轮新沉淀 web 片（按片）；每行 = `vector_doc_id`（出处指针，目标可能已被 prune 删除）+ `content`（原文快照，行的价值所在）+ source_type + dimension_ids。离线归因的 evidence 也登记（指向 target 日志）。注意登记发生在 retrieve 阶段，是「实际检索到」而非「实际被引用」的审计链。
+- `dialogue_vector_refs`：素材引用登记表，**设计契约：记录本轮进入 prompt 的全部素材**——人格素材（按 doc）、记忆素材 memory_docs（dialogue 段按段、web 旧片按片）、本轮新沉淀 web 片（按片）；每行 = `vector_doc_id`（出处指针，目标可能已被 prune 删除）+ `content`（原文快照，行的价值所在）+ source_type + dimension_ids。离线归因的 evidence 与 event 均登记（指向 target 日志）。注意登记发生在 retrieve 阶段，是「实际检索到」而非「实际被引用」的审计链。
 - `dialogue_dimension_refs`：在线每轮实际选中的维度；离线用它区分会话激活维度。
 - dimension_ids 在 Chroma metadata 落库为 CSV、读出还原为 list[int]，非数字 token 跳过并 warning（脏数据容错）。契约：人格素材恒为单元素（一篇文档只属一个维度，见 offline-attribution.md #4 单维不变式）；记忆素材恒空。
 - **一条 ref 应包含的数据**：每行登记 = ① `vector_doc_id`——出处指针（Chroma 文档 id 或分片 id），目标可能已被 prune 删除，指针失效不追删行；② `content`——原文快照，行的价值所在（prune 后仍可审计当时进 prompt 的是什么）；③ `source_type`——五值之一（line/event/evidence/web/dialogue），集合归属与写入路径的判别依据；④ `dimension_ids`——素材关联的维度，人格素材带维度（恒单个）、记忆素材恒空（落库 NULL，天然不参与维度 purge）；⑤ 与所属 `dialogue_log_id` 同事务写入，崩溃整体回滚不留半登记。粒度约定：人格素材按 doc、记忆与新沉淀 web 按分片；同一轮内 `vector_doc_id` 去重（旧 web 片被召回 + 同页重抓正文未变时分片 id 相同）。登记发生在 retrieve 阶段，记录「实际检索进入 prompt」而非「实际被 LLM 引用」——回复引用链由 ReplyBlock.references 承担。

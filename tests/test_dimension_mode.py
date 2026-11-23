@@ -294,7 +294,7 @@ def test_delete_full_flow_cleans_all(pg, chroma_store, capsys):
     out = capsys.readouterr().out
     assert "待删除维度" in out  # 删除前展示目标
     assert "此操作不可恢复" in out  # 安全关键文案（testing-guidelines 2.1 例外）
-    # 清理链：维度行 / adjustment / vector refs / Chroma 文档全部消失
+    # 清理链：维度行 / adjustment / Chroma 文档全部消失；refs 行保留、dimension_ids 置 NULL（D-88）
     assert pg.get_dimension(dim_id) is None
     with pg._cursor() as cur:
         cur.execute("SELECT count(*) AS n FROM adjustment_logs WHERE dimension_id = %s", (dim_id,))

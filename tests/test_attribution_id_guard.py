@@ -12,6 +12,7 @@
 import pytest
 
 from mr_data.db import PostgresStore
+from mr_data.db.chroma import event_doc_id
 from mr_data.models import DialogueLog
 from mr_data.offline import AttributionEngine
 
@@ -132,11 +133,13 @@ def test_same_round_duplicate_evidence_deduped(
             _delta(
                 target_dialogue_log_id=assistant_id,
                 evidence_snippets=["重复证据片段", "重复证据片段"],
+                event_summary=None,
             ),
             # 跨 delta 同维度同片段：方法级 seen 同样拦截
             _delta(
                 target_dialogue_log_id=assistant_id,
                 evidence_snippets=["重复证据片段"],
+                event_summary=None,
             ),
         ]
     )
@@ -173,4 +176,11 @@ def test_valid_target_persists_evidence_and_refs(
     # evidence + event 两个文档入库
     assert len(chroma_store.get_personality_event_ids_by_dimension(1)) == 2
     refs = pg.get_dialogue_vector_refs_by_dimension(1)
-    assert len(refs) == 1 and refs[0].dialogue_log_id == assistant_id
+    assert len(refs) == 2
+    by_source = {r.source_type: r for r in refs}
+    assert set(by_source) == {"evidence", "event"}
+    assert by_source["event"].content == "测试事件摘要"
+    assert (
+        by_source["event"].vector_doc_id
+        == event_doc_id(assistant_id, 1, "测试事件摘要")
+    )

@@ -15,6 +15,8 @@ from mr_data.models import (
 from mr_data.online import DialogueGraph
 from mr_data.offline import AttributionEngine
 
+from conftest import capture_events, open_log_propagation
+
 pytestmark = pytest.mark.usefixtures("reset_pg_state")
 
 def test_dialogue_graph(fake_llm, test_session_id, pg_available, chroma_store, temp_log_dir):
@@ -25,7 +27,7 @@ def test_dialogue_graph(fake_llm, test_session_id, pg_available, chroma_store, t
     graph = DialogueGraph(pg_store=pg, chroma_store=chroma_store, llm=fake_llm, enable_web_search=False)
 
     reply = graph.chat(test_session_id, "你好")
-    assert reply.text
+    assert reply.text == "这是一个测试回复。"
 
     logs = pg.get_recent_dialogues(session_id=test_session_id)
     assert len(logs) >= 2
@@ -569,7 +571,7 @@ def test_web_memory_refetch_is_idempotent(fake_llm, pg_available, chroma_store, 
         assert meta.get("recall_count", 0) >= first_meta_by_id[doc_id].get("recall_count", 0)
 
 def test_assemble_respects_token_limit(
-    fake_llm, test_session_id, pg_available, chroma_store, monkeypatch
+    fake_llm, test_session_id, pg_available, chroma_store, monkeypatch, caplog
 ):
     if not pg_available:
         pytest.skip("PostgreSQL not available")
@@ -585,15 +587,22 @@ def test_assemble_respects_token_limit(
         llm=fake_llm,
         enable_web_search=False,
     )
+    open_log_propagation(caplog, monkeypatch)  # 须在 graph 构造后（构造会重置 propagate）
 
-    compress_calls = []
+    # 语义锚定（H-3）：不再 monkeypatch 私有方法 _compress_text 数调用次数，
+    # 改为断言 (1) 压缩以 prompt.section_compressed 事件可观测（事件名是
+    # 机器消费契约），(2) 超预算的素材原文未原样漏进发给 LLM 的消息。
+    # 注：src 在 section 拟合后再无条件追加 user_input，总量 ≤ 预算不成立，
+    # 故不断言总 token 数。
+    captured_text = ""
+    original_structured_chat = fake_llm.structured_chat
 
-    def fake_compress(text, target):
-        compress_calls.append((text, target))
-        return "[compressed]"
+    def _spy(messages, response_format, temperature=0.2):
+        nonlocal captured_text
+        captured_text += "\n".join(m["content"] for m in messages)
+        return original_structured_chat(messages, response_format, temperature)
 
-    monkeypatch.setattr(
-        graph.prompt_assembler, "_compress_text", fake_compress)
+    monkeypatch.setattr(fake_llm, "structured_chat", _spy)
 
     state = {
         "session_id": test_session_id,
@@ -612,4 +621,109 @@ def test_assemble_respects_token_limit(
     }
 
     graph._assemble_and_generate(state)
-    assert len(compress_calls) > 0
+
+    assert len(capture_events(caplog, "prompt.section_compressed")) > 0
+    # 300 字 'a' 素材（priority 60，低于 must_keep）不得原样出现在消息里。
+    assert "a" * 300 not in captured_text
+
+
+def test_think_wants_web_but_disabled_completes_without_web(
+    fake_llm, test_session_id, pg_available, chroma_store, monkeypatch
+):
+    """T-6 双保险（route 级 + think 强置）：think 决策 needs_web_search=True
+    但 enable_web_search=False 时，不调 search tool、不产生 web 检索事件，
+    decision_generated 事件如实反映强置后的 False，对话照常完成。"""
+    if not pg_available:
+        pytest.skip("PostgreSQL not available")
+    pg = PostgresStore()
+    pg.create_session(test_session_id)
+
+    search_calls: list[str] = []
+
+    class SpyWebSearch:
+        def search(self, query: str) -> list[WebDoc]:
+            search_calls.append(query)
+            return [
+                WebDoc(
+                    page_content="太阳系有八大行星",
+                    metadata=WebDocMetadata(
+                        url="http://example.com/planets",
+                        title="行星",
+                    ),
+                )
+            ]
+
+    # Force the think node to decide web search is needed for this turn.
+    def _force_web_search(system_prompt, user_prompt, response_format, temperature=0.2):
+        return {
+            "inner_monologue": "需要搜索",
+            "personality_query": user_prompt,
+            "memory_query": user_prompt,
+            "needs_web_search": True,
+            "search_query": user_prompt,
+        }
+
+    monkeypatch.setattr(fake_llm, "chat_structured", _force_web_search)
+
+    graph = DialogueGraph(
+        pg_store=pg,
+        chroma_store=chroma_store,
+        llm=fake_llm,
+        web_search=SpyWebSearch(),
+        enable_web_search=False,
+    )
+    events: list[dict] = []
+    reply = graph.chat(test_session_id, "太阳系有几颗行星", on_event=events.append)
+    assert reply.text
+
+    # 双保险生效：search tool 未被调用，web 检索三事件均不出现
+    assert search_calls == []
+    names = [e["event"] for e in events]
+    for web_event in ("retrieve.web", "retrieve.web_extracted", "retrieve.web_filtered"):
+        assert web_event not in names
+    # think 内强置 False 如实反映到决策事件
+    decisions = [e for e in events if e["event"] == "think.decision_generated"]
+    assert decisions
+    assert decisions[0]["details"]["needs_web_search"] is False
+    # 对话正常走完整个管道
+    assert names[-1] == "chat.turn"
+
+
+def test_settings_enable_web_search_false_short_circuits_web_route(
+    fake_llm, test_session_id, pg_available, chroma_store, monkeypatch
+):
+    """T-6 双保险（settings 级）：不显式传 enable_web_search 时读 settings，
+    settings=False 时 route 即使 state 标记需搜也走 personality 分支，
+    _retrieve_web 直接放空、不触 search tool。"""
+    if not pg_available:
+        pytest.skip("PostgreSQL not available")
+    monkeypatch.setattr(settings, "enable_web_search", False)
+    pg = PostgresStore()
+    pg.create_session(test_session_id)
+
+    search_calls: list[str] = []
+
+    class SpyWebSearch:
+        def search(self, query: str) -> list[WebDoc]:
+            search_calls.append(query)
+            return []
+
+    graph = DialogueGraph(
+        pg_store=pg,
+        chroma_store=chroma_store,
+        llm=fake_llm,
+        web_search=SpyWebSearch(),
+    )
+    # settings 级直通：未显式传参时读取 settings.enable_web_search
+    assert graph.enable_web_search is False
+
+    # route 拦截：needs_web_search=True 也走 personality 分支
+    assert graph._route_web({"needs_web_search": True}) == "personality"
+
+    # retrieve_web 双保险兜底：开关关时直接放空，不触 search tool
+    state = graph._retrieve_web(
+        {"session_id": test_session_id, "user_input": "x",
+         "needs_web_search": True, "search_query": "q"}
+    )
+    assert state["web_docs"] == []
+    assert search_calls == []

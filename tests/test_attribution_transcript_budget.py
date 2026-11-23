@@ -11,6 +11,7 @@ fake pg / fake llm 均为 MagicMock 风格（参考 tests/test_attribution_empty
 
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
+import re
 
 import pytest
 
@@ -20,7 +21,13 @@ from mr_data.offline.attribution import AttributionEngine, AttributionResult
 
 _BASE_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
-OMITTED_MARKER_PREFIX = "……（中间省略 "
+# 省略标记的识别锚点，与 src attribution.py 自行定位标记的口径一致
+# （"中间省略" in line，attribution.py:450）。只锚最小稳定子串，
+# 不逐字锁整条标记文案（H-2）。
+OMITTED_ANCHOR = "中间省略"
+# transcript 行结构：{role}[#{id}]: ...
+_TRANSCRIPT_LINE_RE = re.compile(r"^(?:user|assistant|system)\[#\d+\]")
+_ID_RE = re.compile(r"\[#(\d+)\]")
 
 
 def _make_engine(captured: dict) -> AttributionEngine:
@@ -64,7 +71,7 @@ def test_short_session_prompt_has_no_omission_marker():
 
     assert isinstance(result, AttributionResult)
     assert result.deltas == []
-    assert OMITTED_MARKER_PREFIX not in captured["prompt"]
+    assert OMITTED_ANCHOR not in captured["prompt"]
     assert "完整会话记录" in captured["system"]
     assert "user[#1]" in captured["prompt"]
     assert "assistant[#2]" in captured["prompt"]
@@ -91,30 +98,44 @@ def test_long_session_transcript_is_head_tail_truncated():
     result = engine._attribute_session("s-long", logs)
 
     assert isinstance(result, AttributionResult)
-    prompt = captured["prompt"]
-    marker = OMITTED_MARKER_PREFIX
-    assert marker in prompt
-    omitted_str = prompt.split(marker)[1].split(" 条消息）……")[0]
-    omitted = int(omitted_str)
-    assert omitted >= 1
-    # 省略数 = 总行数 - prompt 中实际保留的 transcript 行数（除标记行）。
-    kept_lines = [
-        line
-        for line in prompt.split("本次会话记录（中间有省略）：\n")[1]
-        .split("\n\n请按 JSON 格式返回归因结果。")[0]
-        .split("\n")
-        if line.strip()
+    prompt_lines = [l for l in captured["prompt"].split("\n") if l.strip()]
+    transcript_lines = [l for l in prompt_lines if _TRANSCRIPT_LINE_RE.match(l)]
+    marker_lines = [
+        l
+        for l in prompt_lines
+        if OMITTED_ANCHOR in l and not _TRANSCRIPT_LINE_RE.match(l)
     ]
-    non_marker = [line for line in kept_lines if not line.startswith(OMITTED_MARKER_PREFIX)]
-    assert len(non_marker) + omitted == original_line_count
+    # 省略标记存在且唯一。
+    assert len(marker_lines) == 1
+    marker_line = marker_lines[0]
+    omitted = int(re.search(r"\d+", marker_line).group(0))
+    assert omitted >= 1
+    # 省略数 = 总行数 - prompt 中实际保留的 transcript 行数。
+    assert len(transcript_lines) + omitted == original_line_count
+    # 位置正确：标记行恰在保留行序列中间——前段为头部、后段为尾部，
+    # 各自 id 递增且头部最大 id 小于尾部最小 id（头尾裁剪语义）。
+    marker_idx = prompt_lines.index(marker_line)
+    head_ids = [
+        int(m.group(1))
+        for l in prompt_lines[:marker_idx]
+        if (m := _ID_RE.search(l))
+    ]
+    tail_ids = [
+        int(m.group(1))
+        for l in prompt_lines[marker_idx + 1 :]
+        if (m := _ID_RE.search(l))
+    ]
+    assert head_ids == sorted(head_ids)
+    assert tail_ids == sorted(tail_ids)
+    assert head_ids[-1] < tail_ids[0]
     # 首行与尾行都在 prompt 中，且 [#id] 标签完整。
-    assert "user[#1]: 开场问题" in prompt
-    assert f"assistant[#{original_line_count}]: 结尾回答" in prompt
-    for line in non_marker:
+    assert "user[#1]: 开场问题" in transcript_lines
+    assert f"assistant[#{original_line_count}]: 结尾回答" in transcript_lines
+    for line in transcript_lines:
         assert "[#" in line
-    # system 措辞已替换。
-    assert "完整会话记录" not in captured["system"]
-    assert f"中间部分已省略，共 {omitted} 条" in captured["system"]
+    # system 已切换为省略版：省略条数回写进 system（只锚数字回写，
+    # 不逐字锁替换措辞）。
+    assert str(omitted) in captured["system"]
 
 
 def test_tiny_budget_keeps_first_line_and_does_not_raise(monkeypatch):

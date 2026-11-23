@@ -19,6 +19,8 @@ from mr_data.online import DialogueGraph
 from mr_data.runtime import Runtime
 from mr_data.server import create_app
 
+from conftest import capture_events, open_log_propagation
+
 pytestmark = pytest.mark.usefixtures("reset_pg_state")
 
 
@@ -235,6 +237,82 @@ def test_offline_reuses_runtime_engine_without_rebuilding(monkeypatch):
     assert captured["engine"] is sentinel_engine
     assert captured["source"] == "http"
     assert engine_ctor.call_count == 0
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status", "code"),
+    [
+        ("busy", 409, "offline_busy"),
+        # locked 与 busy 共用错误码 offline_busy（app.py:275-278，仅 message
+        # 携带 outcome 区分），无 offline_locked 码——按实现锁定。
+        ("locked", 409, "offline_busy"),
+        ("failed", 500, "offline_failed"),
+    ],
+)
+def test_offline_busy_locked_failed_http_mapping(monkeypatch, outcome, status, code):
+    # T-1：guarded_offline_run 三态 → HTTP 状态码/错误码映射（对齐
+    # test_offline_reuses_runtime_engine_without_rebuilding 的 spy 形态）。
+    fake_graph = MagicMock(name="graph")
+    fake_graph.pg.dsn = "postgresql://fake"
+    runtime = Runtime(
+        graph=fake_graph,
+        pg=MagicMock(name="pg"),
+        offline_engine=MagicMock(name="offline_engine"),
+        scheduler=None,
+        startup_warnings=[],
+    )
+    monkeypatch.setattr(server_app, "build_runtime", lambda: runtime)
+    monkeypatch.setattr(
+        server_app, "guarded_offline_run", lambda *a, **k: outcome
+    )
+
+    with TestClient(server_app.create_app()) as client:
+        r = client.post("/offline", json={})
+    assert r.status_code == status
+    assert _error_code(r) == code
+
+
+def test_offline_engine_none_returns_500(monkeypatch):
+    # T-3：runtime.offline_engine 为 None（装配期引擎不可用）→ /offline
+    # 500 offline_failed（app.py:270-271，仅补 HTTP 层断言）。
+    fake_graph = MagicMock(name="graph")
+    fake_graph.pg.dsn = "postgresql://fake"
+    runtime = Runtime(
+        graph=fake_graph,
+        pg=MagicMock(name="pg"),
+        offline_engine=None,
+        scheduler=None,
+        startup_warnings=[],
+    )
+    monkeypatch.setattr(server_app, "build_runtime", lambda: runtime)
+
+    with TestClient(server_app.create_app()) as client:
+        r = client.post("/offline", json={})
+    assert r.status_code == 500
+    assert _error_code(r) == "offline_failed"
+
+
+def test_startup_warnings_emitted_as_server_event(monkeypatch, caplog):
+    # T-2：装配期 startup_warnings 非空 → 工厂阶段记 server.startup_warning
+    # 结构化事件，details.warning 携带原文案（app.py:117-121）。
+    fake_graph = MagicMock(name="graph")
+    fake_graph.pg.dsn = "postgresql://fake"
+    runtime = Runtime(
+        graph=fake_graph,
+        pg=MagicMock(name="pg"),
+        offline_engine=MagicMock(name="offline_engine"),
+        scheduler=None,
+        startup_warnings=["test warning"],
+    )
+    monkeypatch.setattr(server_app, "build_runtime", lambda: runtime)
+    open_log_propagation(caplog, monkeypatch, "mr_data.server")
+
+    with TestClient(server_app.create_app()):
+        pass
+
+    events = capture_events(caplog, "server.startup_warning")
+    assert len(events) == 1
+    assert getattr(events[0], "details", None) == {"warning": "test warning"}
 
 
 def test_lifespan_starts_and_stops_scheduler(monkeypatch):

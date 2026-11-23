@@ -78,6 +78,69 @@ def test_protected_identity_cannot_be_deleted(pg):
         pg.delete_user_identity("Picard")
 
 
+def test_default_identity_delete_falls_back_to_protected(pg):
+    """T-14：默认身份（非 protected）删除后，回落到受保护身份
+    （postgres.py get_current_user_identity / delete_user_identity 回退逻辑）。"""
+    identity_id = pg.insert_user_identity(
+        name=f"temp-default-{uuid.uuid4().hex[:8]}",
+        role="临时",
+        description="临时默认身份",
+        is_default=False,
+        is_protected=False,
+    )
+    assert pg.set_default_user_identity(str(identity_id)) is True
+    current = pg.get_current_user_identity()
+    assert current is not None and current.id == identity_id
+
+    assert pg.delete_user_identity(str(identity_id)) is True
+
+    fallback = pg.get_current_user_identity()
+    assert fallback is not None
+    assert fallback.is_protected is True  # 回退到受保护身份（Picard）
+    assert fallback.id != identity_id
+
+
+def test_protected_identity_rename_rejected_at_cli(pg, pg_available):
+    """T-14：protected 身份改名/改角色在 CLI 层被拒绝（cli.py identity edit 守卫）。
+
+    注意：store 层 update_user_identity 目前无 protected 守卫（拒绝发生在
+    CLI 层），该边界已在测试报告 T-14 中记录。
+    """
+    if not pg_available:
+        pytest.skip("PostgreSQL not available")
+
+    from typer.testing import CliRunner
+
+    from mr_data.cli import identity_app
+
+    runner = CliRunner()
+    result = runner.invoke(identity_app, ["edit", "Picard", "--name", "Renamed"])
+    assert result.exit_code == 1
+    assert "Protected identities can only have description edited" in result.output
+    # 拒绝后 protected 身份原样保留
+    assert pg.get_user_identity("Picard") is not None
+
+
+def test_numeric_name_resolves_as_id_first(pg):
+    """T-14：纯数字命名的二义边界——_resolve_user_identity 显式按 isdigit
+    走 id 优先解析：名为 "123" 的身份无法按名字命中（无 id=123 时返回 None），
+    锁定实现现有的 id 优先消歧语义。"""
+    pg.insert_user_identity(
+        name="123",
+        role="数字命名",
+        description="纯数字名字",
+        is_default=False,
+        is_protected=False,
+    )
+
+    # id 优先："123" 被当作 id 查询，查不到即返回 None——名字形同虚设
+    assert pg.get_user_identity("123") is None
+    # 按真实 id 字符串解析仍正常工作
+    picard = pg.get_user_identity("Picard")
+    assert picard is not None
+    assert pg.get_user_identity(str(picard.id)).name == "Picard"
+
+
 def test_user_identity_crud(pg):
 
     unique_name = f"test-user-{uuid.uuid4().hex[:8]}"

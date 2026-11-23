@@ -13,6 +13,7 @@ from mr_data.config import settings
 from mr_data.db import PostgresStore
 from mr_data.models import DialogueLog, DialogueVectorRef, PersonalityEvent
 from mr_data.offline import AttributionEngine
+from mr_data.offline.attribution import AttributionResult, DimensionDelta
 
 from conftest import FakeLLMClient
 
@@ -127,6 +128,76 @@ def test_ratio_and_min_samples_trigger_deactivation_and_purge(
     assert len(pg.get_dialogue_vector_refs_by_dimension(1)) == 0
     assert doc_id not in chroma_store.get_personality_event_ids_by_dimension(1)
     # D-88：purge 只置 NULL 保留行与快照，不 DELETE——行数不减、dimension_ids 全 NULL
+    with pg._cursor() as cur:
+        cur.execute(
+            "SELECT count(*) AS total, count(dimension_ids) AS with_dim "
+            "FROM dialogue_vector_refs"
+        )
+        row = cur.fetchone()
+    assert row["total"] == 1
+    assert row["with_dim"] == 0
+
+
+def test_same_batch_multiple_deltas_crossing_threshold_once(
+    pg, chroma_store, temp_log_dir, test_session_id, monkeypatch, caplog
+):
+    """T-10：同批多条 delta 命中同维度、累计 failure_delta 恰跨阈值——
+    停用只发生一次的效果、purge 幂等（不重复删向量）、adjustment_logs 逐条都在。
+
+    SQL 设 4 成 6 败（10 样本，比率恰 0.6 不触发）；批内 3 条 delta 各 +1 败：
+    第一条后即 7/11 > 0.6 跨阈值。注意：现行实现按 delta 逐条做淘汰检查，
+    deactivate 与 pending_purge 会逐条重复登记（[1, 1, 1]）——因 deactivate 与
+    purge 本身幂等，净效果等同一次；此处锁定「净效果恰一次」语义，
+    重复登记行为已在测试报告 T-10 中记录、待裁决。
+    """
+    from conftest import capture_events, open_log_propagation
+
+    pg.create_session(test_session_id)
+    doc_id = _seed_evidence(pg, chroma_store, test_session_id)
+
+    with pg._cursor(commit=True) as cur:
+        cur.execute(
+            "UPDATE personality_dimensions SET core = FALSE, success_count = 4, failure_count = 6 WHERE id = 1"
+        )
+
+    assistant_id = _setup_closed_session(pg, test_session_id)
+    logs = pg.get_recent_dialogues(session_id=test_session_id)
+
+    result = AttributionResult(
+        deltas=[
+            DimensionDelta(
+                dimension_id=1,
+                delta_failure=1,
+                reason=f"同批失败归因 {i}",
+                target_dialogue_log_id=assistant_id,
+            )
+            for i in range(3)
+        ]
+    )
+    engine = AttributionEngine(pg_store=pg, chroma_store=chroma_store, llm=None)
+
+    open_log_propagation(caplog, monkeypatch, "mr_data.offline")
+    applied, pending_events, pending_purge = engine._apply(result, test_session_id, logs)
+    assert applied == 3
+    # 逐 delta 淘汰检查：pending_purge 登记 3 次（幂等，净效果一次）
+    assert sorted(pending_purge) == [1, 1, 1]
+    deactivated = capture_events(caplog, "offline.dimension_deactivated")
+    assert len(deactivated) == 3  # 同上：逐条登记，净效果一次
+
+    dim = pg.get_dimension(1)
+    assert dim is not None
+    assert dim.active is False
+    assert dim.success_count == 4
+    assert dim.failure_count == 9  # 6 + 3，三条 delta 全部落账
+    with pg._cursor() as cur:
+        cur.execute(
+            "SELECT COUNT(*) AS c FROM adjustment_logs WHERE dimension_id = 1"
+        )
+        assert cur.fetchone()["c"] == 3  # 去重不丢审计：三条 adjustment 都在
+
+    # flush（purge 重复执行亦幂等）：Chroma 向量清空、refs 置 NULL、行保留
+    engine._flush_post_commit_chroma(test_session_id, logs, pending_events, pending_purge)
+    assert doc_id not in chroma_store.get_personality_event_ids_by_dimension(1)
     with pg._cursor() as cur:
         cur.execute(
             "SELECT count(*) AS total, count(dimension_ids) AS with_dim "

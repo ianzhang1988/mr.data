@@ -28,12 +28,36 @@ from mr_data.logging import reset_loggers
 
 
 class FakeLLMClient(LLMClient):
-    """LLM client that returns deterministic responses for tests."""
+    """LLM client that returns deterministic responses for tests.
+
+    应答分派契约（H-1 核验结论，改 prompt / 模型类名时先读这里）：
+
+    - structured_chat() 按 ``response_format.__name__`` 分派（ThinkDecision /
+      DimensionSelection / AttributionResult / AssistantReply /
+      WebDocExtraction / MemoryRelevanceFilterResult / DimensionDedupResult）。
+      锚是 mr_data.models 的模型类名——src 全部功能 LLM 调用点
+      （graph.py 的 think/select/assemble/filter、attribution.py、
+      web_filter.py）都走 chat_structured/structured_chat，改 prompt 文案
+      不会改测试路由；改模型类名则需同步本分派与各测试的 monkeypatch。
+    - chat() 的 system_prompt 子串分支（"性格维度选择助手" /
+      "检索查询"+"内心独白" / "判断以下网络资料" / "你是对话归因分析器"）
+      是历史遗留：当前 src 只有 prompt_assembly._compress_text 调
+      llm.chat()（落在默认分支 "这是一个测试回复。"），四个子串分支现无
+      src 调用方；chat_with_messages 以空 system_prompt 委托 chat()，同样
+      只命中默认分支（graph.py 纯文本兜底路径依赖此默认值，勿改）。
+      若未来新增 chat() 调用方或复用这些子串，需先回来补齐显式应答槽。
+
+    attribution_target_log_id 契约（隐藏可变通道，使用约束）：
+    改进 54 移除了 target 的 fallback——需要 evidence/vector_refs 落库的
+    归因测试，必须在插入对话后把它设为实际的 assistant 日志 id（否则
+    归因无 target）；FakeLLM 产出的 AttributionResult 应答的
+    target_dialogue_log_id 一律取该值，None 时 target 为 None。
+    它模拟的是「LLM 从 transcript 中选出 target」这一外部决策，不是
+    prompt 内容；改 AttributedDelta.target_dialogue_log_id 语义时需同步。
+    """
 
     def __init__(self):
         super().__init__(base_url="http://fake", api_key="fake", model="fake")
-        # 改进 54 移除了 target 的 fallback：需要 evidence/vector_refs 落库的测试
-        # 必须在插入对话后把它设为实际的 assistant 日志 id（否则归因无 target）。
         self.attribution_target_log_id = None
 
     def chat(self, system_prompt: str, user_prompt: str, temperature: float = 0.7) -> str:

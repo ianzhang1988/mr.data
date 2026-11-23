@@ -190,7 +190,7 @@ def test_scheduler_start_is_idempotent(
 
 
 def test_cli_offline_skips_when_locked(
-    pg_available, reset_pg_state, temp_log_dir, monkeypatch
+    pg_available, reset_pg_state, temp_log_dir, caplog, monkeypatch
 ):
     pg = PostgresStore()
     blocker = _hold_advisory_lock(pg)
@@ -205,6 +205,7 @@ def test_cli_offline_skips_when_locked(
             self.ran = True
 
     monkeypatch.setattr("mr_data.cli.AttributionEngine", FakeEngine)
+    open_log_propagation(caplog, monkeypatch, "mr_data.offline")
     try:
         result = runner.invoke(app, ["offline"])
     finally:
@@ -212,6 +213,9 @@ def test_cli_offline_skips_when_locked(
 
     assert result.exit_code == 1
     assert created and not created[0].ran  # 持锁冲突：未执行归因
+    # T-4：locked 分支具体事件名锁定（scheduler.py: f"offline.{source}_skipped_locked"，
+    # CLI source="manual"）。
+    assert len(capture_events(caplog, "offline.manual_skipped_locked")) == 1
 
 
 def test_cli_offline_completed_exit_zero(

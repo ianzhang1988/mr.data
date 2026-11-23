@@ -316,3 +316,88 @@ def test_prune_stale_memories_delete_failure_returns_zero(chroma_store, monkeypa
     assert details["cutoff_days"] == 90
     assert details["min_recall_count"] == 1
     assert "chroma delete boom" in details["error"]
+
+
+def test_prune_stale_memories_get_failure_returns_zero(chroma_store, monkeypatch, caplog):
+    """T-11：get（拉取全量 metadata）阶段抛错同样兜底——返回 0、
+    记 chroma.prune_failed，不向上抛（对齐 delete 阶段的 F-16 保护）。"""
+    from conftest import capture_events, open_log_propagation
+
+    session_id = "prune-get-fail-session"
+    chroma_store.add_memory(
+        session_id,
+        "user: old stale dialogue",
+        metadata=DialogueMemoryMetadata(
+            session_id=session_id,
+            added_at="2020-01-01T00:00:00+00:00",
+            last_recalled_at="2020-01-01T00:00:00+00:00",
+        ),
+    )
+
+    def _failing_get(self, **kwargs):
+        raise RuntimeError("chroma get boom")
+
+    coll = chroma_store.memories
+    monkeypatch.setattr(type(coll), "get", _failing_get)
+
+    open_log_propagation(caplog, monkeypatch, "mr_data.chroma")
+    caplog.set_level(logging.WARNING, logger="mr_data.chroma")
+    pruned = chroma_store.prune_stale_memories(cutoff_days=90, min_recall_count=1)
+
+    assert pruned == 0
+    failed = capture_events(caplog, "chroma.prune_failed")
+    assert len(failed) == 1
+    assert "chroma get boom" in failed[0].details["error"]
+    # 兜底语义：文档原样保留，等待下次 prune 补偿清理
+    assert chroma_store.memories.count() == 1
+
+
+@pytest.mark.parametrize("memory_form", ["dialogue", "web"])
+def test_prune_treats_naive_timestamps_as_utc(chroma_store, memory_form):
+    """T-12：naive 时间戳按 UTC 解读（chroma.py fromisoformat 后 tzinfo=None
+    → replace(tzinfo=utc)），不因时区/DST 漂移误删或漏删；naive 行不炸。"""
+    from datetime import datetime, timedelta, timezone
+
+    session_id = f"prune-naive-{memory_form}-session"
+    old_naive = (datetime.now(timezone.utc) - timedelta(days=100)).replace(tzinfo=None).isoformat()
+    recent_naive = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    # 边界：naive 90 天前 1 秒——按 UTC 解读应保留（任何本地时区偏移都不误删）
+    boundary_naive = (
+        datetime.now(timezone.utc) - timedelta(days=90) + timedelta(seconds=1)
+    ).replace(tzinfo=None).isoformat()
+
+    if memory_form == "dialogue":
+        meta_old = DialogueMemoryMetadata(
+            session_id=session_id, added_at=old_naive, last_recalled_at=old_naive
+        )
+        meta_recent = DialogueMemoryMetadata(session_id=session_id, added_at=recent_naive)
+        meta_boundary = DialogueMemoryMetadata(session_id=session_id, added_at=boundary_naive)
+        recent_content = "user: recent naive dialogue"
+        boundary_content = "user: boundary naive dialogue"
+    else:
+        meta_old = WebMemoryMetadata(
+            url="http://example.com/old", title="旧资料", retrieved_at=old_naive
+        )
+        meta_recent = WebMemoryMetadata(
+            url="http://example.com/new", title="新资料", retrieved_at=recent_naive
+        )
+        meta_boundary = WebMemoryMetadata(
+            url="http://example.com/boundary", title="边界资料", retrieved_at=boundary_naive
+        )
+        recent_content = "[网络资料] 新资料"
+        boundary_content = "[网络资料] 边界资料"
+
+    chroma_store.add_memory(session_id, "旧内容" if memory_form == "dialogue" else "[网络资料] 旧资料", metadata=meta_old)
+    chroma_store.add_memory(session_id, recent_content, metadata=meta_recent)
+    chroma_store.add_memory(session_id, boundary_content, memory_id=f"naive-boundary-{memory_form}", metadata=meta_boundary)
+
+    pruned = chroma_store.prune_stale_memories(cutoff_days=90, min_recall_count=1)
+    assert pruned == 1  # 仅 100 天前的 naive 旧条目被删
+
+    remaining = chroma_store.query_memories(
+        "naive" if memory_form == "dialogue" else "资料", session_id=session_id, top_k=10
+    )
+    assert all("旧" not in d.page_content for d in remaining)
+    if memory_form == "web":
+        remaining_ids = {d.id for d in remaining}
+        assert "naive-boundary-web" in remaining_ids

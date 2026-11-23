@@ -35,17 +35,31 @@ def test_pool_connection_reusable_after_transaction(pg):
 
 
 def test_pool_bounds_server_connections(pg):
-    def server_conn_count() -> int:
+    # 只数本测试窗口内新建的连接（backend_start 过滤，H-5）：pgembed 集群
+    # 按 uid 共享，其他 pytest 进程/并行 agent 的池连接同样挂在这个库上，
+    # 全库计数差会被外来连接放大而 flake。阈值语义不变——池不复用时
+    # 每次 checkout 都建新连接，窗口内新建数仍随调用次数线性增长，
+    # 被 ≤ max_size(8) 拦住。
+    with pg._cursor() as cur:
+        cur.execute("SELECT clock_timestamp() AS t")
+        window_start = cur.fetchone()["t"]
+
+    def new_conn_count() -> int:
         with pg._cursor() as cur:
-            cur.execute("SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database()")
+            cur.execute(
+                "SELECT count(*) AS n FROM pg_stat_activity "
+                "WHERE datname = current_database() AND backend_start >= %s",
+                (window_start,),
+            )
             return cur.fetchone()["n"]
 
-    before = server_conn_count()
+    before = new_conn_count()
     for _ in range(30):
         with pg._cursor() as cur:
             cur.execute("SELECT 1")
-    after = server_conn_count()
-    # 池化后连接数不应随调用次数线性增长（允许初始 min_size 预热带来的少量新增）
+    after = new_conn_count()
+    # 池化后本窗口新建连接数不应随调用次数线性增长（允许初始 min_size
+    # 预热带来的少量新增）。
     assert after - before <= 8
 
 

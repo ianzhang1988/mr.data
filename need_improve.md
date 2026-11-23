@@ -15,13 +15,13 @@
 暂无。
 
 # 已完成的改进项
-（保留最近三条，完成的条目放到 finished_improvement.md 中归档；35-104 已迁移归档）
+（保留最近三条，完成的条目放到 finished_improvement.md 中归档；35-105 已迁移归档）
+
+108. ✅ review/test_report_followup.md 可直接改部分 5 组 25 条全部实施（HTTP/web/离线/存储补测试、测试卫生 6 项、简化合并；D-1~D-5 待拍板不在本批）；新发现 X-1~X-4 已记 pending_decisions。详见 finished_improvement.md #108。
 
 107. ✅ pending_decisions.md L1/L2/L3 三条：recall_count 计数挪到相关性过滤之后（只给进入 prompt 的记忆 +1，免疫信号不再被垃圾记忆污染）；维度 purge 改 refs 行 dimension_ids 置 NULL 保留审计行与快照（对齐 D-88）；event 人格文档登记 PG refs（复用 evidence 路径 + seen_events 去重）。详见 finished_improvement.md #107。
 
 106. ✅ pending_decisions.md D.18/D.19/D.20 三条：LLM 结构化输出三级降级链（parse→json_object→prompt，每轮重探，收窄 APIError 捕获）；_compress_text 硬化（token 回验硬截+出错路径硬截头不回原文）；界面卫生批（评分拒 bool、rich 转义约 25 处、--show-references 人类可读渲染）。详见 finished_improvement.md #106。
-
-105. ✅ pending_decisions.md C.11/C.13 两条：崩溃遗留 active 会话启动自动恢复（TUI 续用最新 active 直接复用 id、其余置 closed 不问评分；server lifespan 启动清扫全部 active；删 chat --session-id 与 _ensure_session）+ failed_sessions 口径补 LLM 失败分支、never_in_transcript 死字段移除。详见 finished_improvement.md #105。
 
 # 未来可选增强（计划中）
 

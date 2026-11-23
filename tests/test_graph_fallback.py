@@ -69,6 +69,9 @@ def test_assemble_and_log_static_fallback(
         "inner_monologue": None,
     }
 
+    # 安全关键例外（testing-guidelines §2.1）：兜底文案是面向用户的
+    # 产品行为（LLM 全链路失败时的用户可见回复），必须逐字锁定，
+    # 不因「文案不是契约」原则松绑（H-4 判定保留）。
     expected_text = "我的处理回路暂时受到干扰，无法组织回复。"
     assemble_state = graph._assemble_and_generate(state)
 
@@ -89,6 +92,7 @@ def test_assemble_and_log_static_fallback(
     assert rows[0]["role"] == "user"
     assert rows[0]["content"] == "测试输入"
     assert rows[1]["role"] == "assistant"
+    # 同上：兜底文案与 DB 落库内容逐字绑定系安全关键例外（H-4）。
     assert rows[1]["content"] == expected_text
 
 

@@ -66,7 +66,7 @@ def test_chat_without_on_event_unchanged(
     graph = _build_graph(fake_llm, pg, chroma_store)
 
     reply = graph.chat(test_session_id, "你好")
-    assert reply.text
+    assert reply.text == "这是一个测试回复。"
 
 
 def test_chat_on_event_survives_turn_exception(
@@ -88,12 +88,43 @@ def test_chat_on_event_survives_turn_exception(
         graph.chat(test_session_id, "你好", on_event=events.append)
     graph._load_recent_messages = original_load
 
-    # handler 已摘除：logger 上无残留 tap
-    assert all(
-        not h.__class__.__name__.endswith("EventTapHandler")
-        for h in graph.logger.handlers
-    )
+    # 异常轮次已发射的事件快照。tap 摘除是行为契约：若泄漏，恢复后的
+    # 同会话调用会把新事件继续转发给旧回调——直接断言快照不变，
+    # 替代检查 handler 类名后缀（H-3）。
+    snapshot = list(events)
 
     # 恢复后无回调调用正常
     reply = graph.chat(test_session_id, "你好")
-    assert reply.text
+    assert reply.text == "这是一个测试回复。"
+    assert events == snapshot
+
+
+def test_chat_error_event_emitted_via_tap(
+    fake_llm, test_session_id, pg_available, chroma_store, monkeypatch
+):
+    """chat.error 事件契约（T-5）：异常轮次经 tap 可观测，details 带 error 信息。
+
+    注：think/select/assemble/filter 各 LLM 调用点均有节点级降级守卫，LLM 自身
+    异常不会穿透到 chat()（这是设计）；本用例经未设守卫的管道接缝注入异常，
+    钉住的是 chat.error 的事件形状（event 名、details.error 键、tap 可观测性）。"""
+    if not pg_available:
+        pytest.skip("PostgreSQL not available")
+    pg = PostgresStore()
+    pg.create_session(test_session_id)
+    graph = _build_graph(fake_llm, pg, chroma_store)
+
+    def _boom(sid):
+        raise RuntimeError("llm exploded")
+
+    monkeypatch.setattr(graph, "_load_recent_messages", _boom)
+
+    events: list[dict] = []
+    with pytest.raises(RuntimeError, match="llm exploded"):
+        graph.chat(test_session_id, "你好", on_event=events.append)
+
+    errors = [e for e in events if e["event"] == "chat.error"]
+    assert len(errors) == 1
+    assert errors[0]["session_id"] == test_session_id
+    assert "llm exploded" in errors[0]["details"]["error"]
+    # chat.error 在异常向上传播前发射，是本轮最后一个事件
+    assert events[-1]["event"] == "chat.error"

@@ -55,7 +55,11 @@ class _SimpleHTMLHandler(BaseHTTPRequestHandler):
 @pytest.fixture
 def local_html_server():
     server = HTTPServer(("127.0.0.1", 0), _SimpleHTMLHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    # poll_interval 默认 0.5s：shutdown() 需等下一轮 poll 才返回，5 个用例
+    # teardown 合计 ~2.7s；调小后 teardown 降到 ~0.05s 级。
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
     thread.start()
     host, port = server.server_address
     yield f"http://{host}:{port}"
@@ -115,3 +119,50 @@ def test_page_extractor_truncation_logs_event(local_html_server, caplog, monkeyp
     assert details["original_chars"] > 50
     assert details["truncated_chars"] == len(page.text)
     assert details["truncated_chars"] < details["original_chars"]
+
+
+def test_trafilatura_returns_none_falls_back_to_beautifulsoup(local_html_server, monkeypatch):
+    """T-8 降级链①：trafilatura 抽不出正文（返回 None）→ BeautifulSoup 兜底生效。"""
+    extractor = PageExtractor(max_length=500)
+    monkeypatch.setattr(extractor, "_extract_with_trafilatura", lambda html: None)
+
+    page = extractor.extract(local_html_server)
+
+    assert page is not None
+    assert "Important Article" in page.text
+
+
+def test_trafilatura_raises_falls_back_to_beautifulsoup(local_html_server, monkeypatch):
+    """T-8 降级链②：trafilatura 抛错 → 被 _extract_with_trafilatura 守卫接住
+
+    返回 None → BeautifulSoup 兜底，extract 不穿透。"""
+    extractor = PageExtractor(max_length=500)
+
+    def _boom(html, **kwargs):
+        raise RuntimeError("trafilatura exploded")
+
+    monkeypatch.setattr("trafilatura.extract", _boom)
+
+    page = extractor.extract(local_html_server)
+
+    assert page is not None
+    assert "Important Article" in page.text
+
+
+def test_fetch_connection_error_returns_none_without_propagation(monkeypatch, caplog):
+    """T-8 降级链③：requests 抛 ConnectionError → extract 返回 None 不穿透，
+
+    记 web.page_fetch_failed 事件。"""
+    open_log_propagation(caplog, monkeypatch)
+    extractor = PageExtractor()
+
+    def _boom(url, timeout, headers):
+        raise ConnectionError("connection refused")
+
+    monkeypatch.setattr("requests.get", _boom)
+
+    assert extractor.extract("http://example.com/x") is None
+
+    events = capture_events(caplog, "web.page_fetch_failed")
+    assert len(events) == 1
+    assert events[0].details["url"] == "http://example.com/x"

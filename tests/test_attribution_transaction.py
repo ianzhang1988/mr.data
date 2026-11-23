@@ -245,9 +245,13 @@ def test_rollback_does_not_touch_chroma(
 
 @pytest.mark.parametrize("failing_chroma_op", ["purge", "add"])
 def test_purge_failure_does_not_fail_committed_session(
-    failing_chroma_op, fake_llm, pg_available, chroma_store, temp_log_dir, test_session_id, monkeypatch
+    failing_chroma_op, fake_llm, pg_available, chroma_store, temp_log_dir, test_session_id, monkeypatch, caplog
 ):
-    """post-commit Chroma 写入失败（purge 清理 / add 新证据）不回滚已提交的 PG 会话（改进 55）。"""
+    """post-commit Chroma 写入失败（purge 清理 / add 新证据）不回滚已提交的 PG 会话（改进 55）。
+
+    T-9 / D-81：purge 抛错时失败如实保留——Chroma 中该维度向量仍残留、
+    PG refs 行未被置 NULL，并发射 offline.dimension_purge_failed 事件。
+    """
     if not pg_available:
         pytest.skip("PostgreSQL not available")
 
@@ -301,6 +305,9 @@ def test_purge_failure_does_not_fail_committed_session(
 
         monkeypatch.setattr(chroma_store, "add_personality_event", _failing_add_personality_event)
 
+    from conftest import capture_events, open_log_propagation
+
+    open_log_propagation(caplog, monkeypatch, "mr_data.offline")
     engine.run()
 
     unprocessed = pg.get_recent_dialogues(session_id=test_session_id, unprocessed_only=True)
@@ -309,4 +316,12 @@ def test_purge_failure_does_not_fail_committed_session(
     assert dim is not None
     if failing_chroma_op == "purge":
         assert dim.active is False
+        # D-81：purge 失败如实保留——Chroma 向量残留、PG refs 未置 NULL，
+        # 且发射 offline.dimension_purge_failed（重跑可补偿清理）。
+        assert doc_id in chroma_store.get_personality_event_ids_by_dimension(1)
+        assert len(pg.get_dialogue_vector_refs_by_dimension(1)) == 1
+        failed = capture_events(caplog, "offline.dimension_purge_failed")
+        assert len(failed) == 1
+        assert failed[0].details["dimension_id"] == 1
+        assert "模拟 Chroma purge 失败" in failed[0].details["error"]
     assert _adjustment_count(pg) == 1

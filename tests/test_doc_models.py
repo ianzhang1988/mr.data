@@ -53,7 +53,11 @@ def test_increment_memory_recall_preserves_metadata_keys(chroma_store):
 
 
 def test_dialogue_chunk_fields_align_with_memory_metadata():
-    """chunk 字段名与 DialogueMemoryMetadata 同名，落库无需改名映射。"""
+    """chunk 字段名与 DialogueMemoryMetadata 同名，落库无需改名映射。
+
+    保留说明（H-3 判定）：该用例是改进 58 立的「落库无需改名映射」架构
+    不变式回归锁，字段名属机器消费契约而非易变文案，不在
+    testing-guidelines §2.1 松绑范围，故保留。"""
     chunk = DialogueChunk(
         content="user: a", chunk_index=0,
         first_dialogue_log_id=1, last_dialogue_log_id=3,

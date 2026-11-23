@@ -101,14 +101,40 @@ class ChromaStore:
         if personality_embedding_fn is None or memory_embedding_fn is None:
             default_embedding_fn = JinaEmbedding(
                 model_name=settings.embedding_model,
-                dim=settings.embedding_dim,
             )
         self._personality_embedding_fn = personality_embedding_fn or default_embedding_fn
         self._memory_embedding_fn = memory_embedding_fn or default_embedding_fn
 
+        # X-4（改进 110）：schema 指纹的维度腿改用 embedding fn 实际输出维度——
+        # embedding_dim 配置项已删除，声明值会与模型真实输出脱钩（fastembed
+        # 不做截断），导致换模型漂移永远触发不了 recreate 守卫。启动时对初始
+        # fn 探测一次；运行期注入/更换 fn（测试接缝）时 _probe_dim 惰性补探测。
+        self._probed_dims: dict[int, int] = {}
+        for fn in (self._personality_embedding_fn, self._memory_embedding_fn):
+            self._probe_dim(fn)
+
         # Trigger collection initialization / migration checks.
         _ = self.personality
         _ = self.memories
+
+    def _probe_dim(self, fn) -> int:
+        """取 embedding fn 实际输出维度（按 fn 身份缓存），探测时记日志。"""
+        key = id(fn)
+        if key in self._probed_dims:
+            return self._probed_dims[key]
+        dim = len(fn(["embedding dimension probe"])[0])
+        self._probed_dims[key] = dim
+        logger.info(
+            "Probed embedding output dimension",
+            extra={
+                "event": "chroma.embedding_dim_probed",
+                "details": {
+                    "model": getattr(fn, "model_name", type(fn).__name__),
+                    "dim": dim,
+                },
+            },
+        )
+        return dim
 
     def _export_collection_backup(self, coll) -> Optional[Path]:
         """Export a collection's documents/metadatas to a JSON backup before it is deleted.
@@ -162,6 +188,9 @@ class ChromaStore:
         return backup_path
 
     def _ensure_collection(self, name: str, dim: int, model_name: str):
+        """dim 为启动时探测的 embedding fn 实际输出维度（见 __init__ 探针），
+        非声明值——换模型/换 fn 导致实际维度漂移时与库内指纹不符即触发备份
+        重建，修复 X-4 盲过。"""
         backup_path = None
         backup_count = 0
         try:
@@ -274,7 +303,7 @@ class ChromaStore:
     def personality(self):
         return self._ensure_collection(
             "personality",
-            settings.embedding_dim,
+            self._probe_dim(self._personality_embedding_fn),
             settings.embedding_model,
         )
 
@@ -282,7 +311,7 @@ class ChromaStore:
     def memories(self):
         return self._ensure_collection(
             "memories",
-            settings.embedding_dim,
+            self._probe_dim(self._memory_embedding_fn),
             settings.embedding_model,
         )
 

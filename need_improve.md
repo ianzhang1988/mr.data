@@ -15,13 +15,13 @@
 暂无。
 
 # 已完成的改进项
-（保留最近三条，完成的条目放到 finished_improvement.md 中归档；35-106 已迁移归档）
+（保留最近三条，完成的条目放到 finished_improvement.md 中归档；35-107 已迁移归档）
+
+110. ✅ pending_decisions.md X-4：embedding 指纹维度腿改实测——新增 _probe_dim 探针（启动探测+惰性补探测+chroma.embedding_dim_probed 日志），删除 embedding_dim 配置项（含 FastembedEmbedding/JinaEmbedding 死 dim 参数），换模型漂移触发重建自愈。详见 finished_improvement.md #110。
 
 109. ✅ review/test_report_followup.md 需拍板部分 D.1~D.5 五条实施（用户批注拍板：D-1 单维度移除对齐文档 / D-2 attempts 保持不清零 / D-3 埋葬集合保持现状锁定 / D-4 web 三节点 node_errors 降级+LLM 故障通告 / D-5 snippet 不沉淀）。详见 finished_improvement.md #109。
 
 108. ✅ review/test_report_followup.md 可直接改部分 5 组 25 条全部实施（HTTP/web/离线/存储补测试、测试卫生 6 项、简化合并；D-1~D-5 待拍板不在本批）；新发现 X-1~X-4 已记 pending_decisions。详见 finished_improvement.md #108。
-
-107. ✅ pending_decisions.md L1/L2/L3 三条：recall_count 计数挪到相关性过滤之后（只给进入 prompt 的记忆 +1，免疫信号不再被垃圾记忆污染）；维度 purge 改 refs 行 dimension_ids 置 NULL 保留审计行与快照（对齐 D-88）；event 人格文档登记 PG refs（复用 evidence 路径 + seen_events 去重）。详见 finished_improvement.md #107。
 
 # 未来可选增强（计划中）
 

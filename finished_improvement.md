@@ -349,3 +349,11 @@
     - **D-4 web 三节点异常降级（主改动）**：`DialogueState` 新增 `node_errors`（自定义追加 reducer 按条目去重——线性链整份 state 透传下纯 append 会重复，此为 test_graph_state 曾踩坑的反向应用）；三节点包 try/except → warning 事件 + node_errors + 整分支清空（不留半截素材）；assemble 注入 `web_failure_notice` section（priority 100 must_keep，含防幻觉措辞「请勿声称查阅了网络或以网络来源作答」）。文档 online-pipeline.md §2/§3/§7 三处对位。
     - **D-5 snippet 不沉淀**：`_log_dialogue` 沉淀循环跳过 `metadata.extracted=False`（透传/抓取失败一并跳过；`web_extract_max_pages<=0` 零沉淀属预期）；既有 fixture 适配（FakeWebSearch 文档补 extracted=True 模拟全文）；审计链 vector_refs 登记按拍板不加闸。memory-and-retrieval.md 沉淀节对位。
     - 测试 +6 净新用例，全量基线：**401 passed, 1 skipped / 55s**（上一基线 395）。00-index 路由自查无漂移。
+
+
+110. ✅ **X-4 embedding dim 指纹盲过修复**（用户拍板：实测 dim + 删配置项 + 探测日志，2026-11-23）：
+    - **指纹维度腿改实测**：ChromaStore 新增 `_probe_dim(fn)`——embed 一条样本取 fn 实际输出维度，按 fn 身份缓存，启动对初始 fn 探测、运行期注入新 fn（测试接缝）惰性补探测；personality/memories 属性各自按本集合 fn 取维度入 `_ensure_collection` 指纹。换模型/换 fn 导致实际维度漂移即触发既有备份+重建自愈路径。
+    - **删除 embedding_dim 配置项**：config.py 删 `embedding_dim`；`FastembedEmbedding`/`JinaEmbedding` 的 dim 参数与 `.dim` 属性一并移除（全 src 零消费方，纯死代码）；`.env.example`/`README.md` 同步删 `MR_DATA_EMBEDDING_DIM`。
+    - **探测日志**：`chroma.embedding_dim_probed`（details 含 model+dim，model 取 fn.model_name 无则类型名）。
+    - 测试：T-15 盲过测试改写为 `test_fingerprint_records_probed_actual_dim`（锁实测维度入指纹）+ 新增 `test_fingerprint_probes_each_collection_fn_separately`（两集合不同 fn 各探各的）；test_chroma_backup 改 fn 换 dim 触发 mismatch（不再 monkeypatch 声明配置，备份断言 768→8）；no-prefix 用例预探测清记录防探针样本污染 raw-text 断言。slow 真实模型用例不受影响（768=实测）。文档 database-design.md CollectionMetadata 行对位。全量基线：**402 passed, 1 skipped / 56s**（上一基线 401 + 1 净新用例）。
+    - **子 agent 独立验证**（正确性质检）：9 项清单全过——删除彻底（src 零残留、validator 无引用）、测试有真实约束力（回退声明值必挂）、71 项回归全绿；无必须修项。顺手补 `test_dim_probe_emits_log_event`（caplog 锁定 chroma.embedding_dim_probed 事件，拍板「探测加日志」的测试锚）。两条记录在案的可选项：① `_probed_dims` 按 id(fn) 缓存，同 store 内旧 fn 被 GC 后新 fn 复用 id 会命中陈旧 dim（仅测试接缝可达，最小修法=结果挂 fn 属性）；② fn 返回空列表/空向量时探测错误信息不明确（dim=0 静默入指纹）。全量复跑 **403 passed, 1 skipped / 57s**。

@@ -59,7 +59,6 @@ class Settings(BaseSettings):
     # 向量库 embedding 配置（personality / memories 集合共用同一模型；
     # jina v2 无 query/document 前缀要求，文本原样嵌入）
     embedding_model: str = "jinaai/jina-embeddings-v2-base-zh"
-    embedding_dim: int = 768
     # 嵌入截断上限（token）。截断发生在 fastembed 内部：load_tokenizer 读取模型
     # 自带 tokenizer_config.json 的 model_max_length（jina-embeddings-v2-base-zh
     # 为 512）并静默截断超长输入，本项目 embeddings.py 无法覆盖它。

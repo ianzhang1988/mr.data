@@ -236,7 +236,7 @@ CREATE INDEX idx_vector_ref_dialogue ON dialogue_vector_refs(dialogue_log_id);
 |------|------|----------|------|
 | `WebDocMetadata` / `WebDoc` | web 检索管道 | `search_providers._to_doc_format` → `web_filter` → `graph` | `WebDoc` 为 LangChain Document 风格三元组（`id/page_content/metadata`）；`extra="allow"` 容纳可选字段（如 extract 重定 id 前的原始跳转链接 `source_url`） |
 | `PersonalityDoc` / `MemoryDoc` | Chroma 查询结果的管道载体 | `chroma.query_personality` / `query_memories` 的返回类型 | `MemoryDoc.metadata` 为 `DialogueMemoryMetadata \| WebMemoryMetadata` 判别联合（按 `source_type` 判别） |
-| `CollectionMetadata` | collection 级配置 metadata | `chroma._ensure_collection` 读写 | 维度/模型指纹；`hnsw:space` 走 alias（`populate_by_name=True`），另有 `embedding_dim/embedding_model` |
+| `CollectionMetadata` | collection 级配置 metadata | `chroma._ensure_collection` 读写 | 维度/模型指纹——`embedding_dim` 为启动探针实测的 fn 实际输出维度（非声明配置，X-4/改进 110），`embedding_model` 为声明模型名；`hnsw:space` 走 alias（`populate_by_name=True`） |
 | `DialogueChunk` | 离线归因对话记忆分块中间态 | `attribution.chunk_dialogue_logs` 返回 | 字段名与 `DialogueMemoryMetadata` 对齐（`content/chunk_index/first/last_dialogue_log_id`） |
 
 规则：

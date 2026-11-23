@@ -8,6 +8,9 @@ class FastembedEmbedding:
     models such as Jina.
 
     The base class returns the full model output unchanged (no truncation).
+    The output dimension is therefore the model's native dimension; callers
+    that need it (e.g. the Chroma schema fingerprint) probe an actual embed
+    call rather than trusting a declared value.
 
     The embedding function itself is transparent to input text: callers store
     and query raw text directly (Jina v2 requires no query/document prefixes).
@@ -20,7 +23,6 @@ class FastembedEmbedding:
     def __init__(
         self,
         model_name: str,
-        dim: int,
         cache_dir: Optional[str] = None,
         threads: Optional[int] = None,
         **kwargs: Any,
@@ -40,15 +42,10 @@ class FastembedEmbedding:
             **kwargs,
         )
         self._model_name = model_name
-        self._dim = dim
 
     def __call__(self, input: list[str]) -> list[list[float]]:
         embeddings = list(self._model.embed(input))
         return [emb.tolist() for emb in embeddings]
-
-    @property
-    def dim(self) -> int:
-        return self._dim
 
     @property
     def model_name(self) -> str:
@@ -65,7 +62,6 @@ class JinaEmbedding(FastembedEmbedding):
     def __init__(
         self,
         model_name: str = "jinaai/jina-embeddings-v2-base-zh",
-        dim: int = 768,
         **kwargs: Any,
     ):
-        super().__init__(model_name=model_name, dim=dim, **kwargs)
+        super().__init__(model_name=model_name, **kwargs)

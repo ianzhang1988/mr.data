@@ -132,9 +132,9 @@ MR_DATA_ENABLE_WEB_DOC_EXTRACTION=true
 # 人格文件（默认 Data）
 MR_DATA_PERSONALITY_FILE=./data/personalities/data.json
 
-# Embedding 模型配置（personality / memories 集合共用）
+# Embedding 模型配置（personality / memories 集合共用；维度不设配置项，
+# 启动时探测模型实际输出维度入 schema 指纹）
 MR_DATA_EMBEDDING_MODEL=jinaai/jina-embeddings-v2-base-zh
-MR_DATA_EMBEDDING_DIM=768
 
 # 完整配置项（日志/离线归因/记忆保留/token 预算等）见 .env.example
 ```

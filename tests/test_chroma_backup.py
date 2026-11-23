@@ -51,7 +51,8 @@ def _seed_personality(store: ChromaStore, n: int = 3) -> list[str]:
 
 
 def _recreate_with_new_dim(monkeypatch, dim: int = 16) -> ChromaStore:
-    monkeypatch.setattr(settings, "embedding_dim", dim)
+    # X-4 后指纹维度腿取 fn 实际输出：换不同 dim 的 fn 即触发 mismatch，
+    # 不再依赖声明配置。
     monkeypatch.setattr(settings, "chroma_recreate_on_mismatch", True)
     return _make_store(_BACKUP_ROOT / "chroma", dim)
 
@@ -74,7 +75,7 @@ def _backup_store_base() -> ChromaStore:
 def backup_store(_backup_store_base):
     """共享持久化目录的清空视图：每用例重置两集合并清空备份目录。
 
-    上一用例可能以 dim=16 重建过集合，故删除后按当前 settings 重建；
+    上一用例可能以 dim=16 重建过集合，故删除后按基座 fn（dim=8）探测重建；
     备份文件名含秒级时间戳，不清理会跨用例碰撞。
     """
     for name in ("personality", "memories"):
@@ -113,7 +114,7 @@ def test_mismatch_exports_backup_before_recreate(backup_store, monkeypatch):
 
     payload = json.loads(by_name["personality"].read_text(encoding="utf-8"))
     assert payload["count"] == 3
-    assert payload["collection_metadata"]["embedding_dim"] == 768  # 备份记录的是旧集合的 metadata
+    assert payload["collection_metadata"]["embedding_dim"] == 8  # 备份记录的是旧集合的 metadata（X-4 后为 fn 实测维度）
     docs = {d["id"]: d for d in payload["documents"]}
     assert set(docs) == set(ids)
     for entry in docs.values():

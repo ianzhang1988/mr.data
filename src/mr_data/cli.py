@@ -102,6 +102,43 @@ def _run_dimension_mode(pg: Optional[PostgresStore] = None) -> None:
     run_dimension_mode(pg, chroma=ChromaStore(), entry="cli")
 
 
+def _stop_runtime_with_notice(
+    runtime, first_delay: float = 1.0, repeat_delay: float = 2.0
+) -> None:
+    """停止 runtime；drain 后台任务超 first_delay 后向用户打印等待提示。
+
+    改进 112：web 记忆沉淀走后台队列，退出时 runtime.stop() 会 drain 在途
+    写入（最坏 ~550 片分钟级）。正常退出（< first_delay）计时线程静默、零
+    噪音；仅真在等 drain 时打印「正在等待后台记忆写入完成（剩余 N 个任务）…」
+    （此后每 repeat_delay 秒重复），让用户知道在等什么。延迟参数可注入，
+    测试用小值免真实等待。
+    """
+    task_queue = getattr(runtime, "task_queue", None)
+    stop_done = threading.Event()
+
+    def _notify() -> None:
+        interval = first_delay
+        while not stop_done.wait(interval):
+            if task_queue is not None:
+                rprint(
+                    f"[dim]正在等待后台记忆写入完成"
+                    f"（剩余 {task_queue.pending()} 个任务）…[/dim]"
+                )
+            else:
+                rprint("[dim]正在等待后台记忆写入完成…[/dim]")
+            interval = repeat_delay
+
+    notice_thread = threading.Thread(
+        target=_notify, name="mr-data-drain-notice", daemon=True
+    )
+    notice_thread.start()
+    try:
+        runtime.stop()
+    finally:
+        stop_done.set()
+        notice_thread.join(timeout=1)
+
+
 def _newsession_offline_run(engine, dsn: str) -> None:
     """/newsession 触发的后台归因（改进 86）：与定时调度/手动 offline 共用
     同一双层护栏；护栏函数自身永不抛出，这里只按结果给用户一行反馈。"""
@@ -340,7 +377,7 @@ def chat(
 
     finally:
         try:
-            runtime.stop()
+            _stop_runtime_with_notice(runtime)
         except Exception as exc:
             logger.warning(
                 "Failed to stop scheduler",

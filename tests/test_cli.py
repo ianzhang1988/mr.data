@@ -367,3 +367,49 @@ def test_serve_command_defaults_and_overrides(monkeypatch):
     assert result.exit_code == 0
     assert calls["run"]["host"] == "0.0.0.0"
     assert calls["run"]["port"] == 9999
+
+
+def test_stop_runtime_with_notice_prints_when_slow(monkeypatch):
+    """改进 112：drain 超 first_delay 后打印等待提示（含剩余任务数）。
+
+    延迟参数注入小值，测试不阻塞真实 1s。
+    """
+    import time
+
+    from mr_data.cli import _stop_runtime_with_notice
+
+    printed: list[str] = []
+    monkeypatch.setattr("mr_data.cli.rprint", lambda s: printed.append(s))
+
+    class _FakeQueue:
+        def pending(self):
+            return 3
+
+    class _FakeRuntime:
+        task_queue = _FakeQueue()
+
+        def stop(self):
+            time.sleep(0.05)
+
+    _stop_runtime_with_notice(_FakeRuntime(), first_delay=0.01, repeat_delay=0.02)
+    # 行为断言（guidelines 2.1：提示语文案是易变面，不逐字锁）：
+    # 提示确实发生（printed 非空）且剩余任务数透传正确。
+    assert printed
+    assert any("3" in s for s in printed)
+
+
+def test_stop_runtime_with_notice_silent_when_fast(monkeypatch):
+    """快速退出（drain 在 first_delay 内完成）→ 零打印噪音。"""
+    from mr_data.cli import _stop_runtime_with_notice
+
+    printed: list[str] = []
+    monkeypatch.setattr("mr_data.cli.rprint", lambda s: printed.append(s))
+
+    class _FakeRuntime:
+        task_queue = None
+
+        def stop(self):
+            return None
+
+    _stop_runtime_with_notice(_FakeRuntime(), first_delay=0.01, repeat_delay=0.02)
+    assert printed == []

@@ -1,6 +1,7 @@
 import hashlib
 import json
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -92,6 +93,20 @@ def web_chunk_base_id(content: str) -> str:
     （含 URL 哈希）分片成孤儿，靠 prune_stale_memories 自然消亡。
     """
     return _stable_doc_id("web", content)
+
+
+@dataclass
+class EmbeddedMemoryItem:
+    """一片已预嵌入的记忆，待 add_memories_embedded 批量写入。
+
+    embedding 由调用方批量算好传入（改进 112：响应内一次 embed 调用），
+    本层只做幂等过滤 + 单次 coll.add，不重复嵌入。
+    """
+
+    memory_id: str
+    content: str
+    embedding: list[float]
+    metadata: Optional[DialogueMemoryMetadata | WebMemoryMetadata] = None
 
 
 class ChromaStore:
@@ -440,6 +455,49 @@ class ChromaStore:
             metadatas=[meta],
         )
         return doc_id
+
+    def embed_memory_texts(self, texts: list[str]) -> list[list[float]]:
+        """批量嵌入入口（改进 112）：_memory_embedding_fn 的公开薄封装。
+
+        供 graph 在响应内一次调用完成 web 沉淀分片的批量嵌入（后台任务只
+        拿现成 embedding 做幂等写入，不再触碰 embedding 模型）。
+        """
+        return self._memory_embedding_fn(texts)
+
+    def add_memories_embedded(
+        self, session_id: str, items: list[EmbeddedMemoryItem]
+    ) -> dict:
+        """批量写入已预嵌入记忆片，幂等语义与 add_memory 对齐。
+
+        一次 get 过滤已存在 id（同 add_memory：已存在则跳过，保留
+        recall_count/added_at），剩余一次 coll.add。失败隔离粒度为
+        「单次调用」（coll.add 原子），调用方按 doc 分组提交以保留
+        文档级隔离。返回 {"added", "skipped"}。
+        """
+        if not items:
+            return {"added": 0, "skipped": 0}
+        existing = set(
+            self.memories.get(ids=[it.memory_id for it in items])["ids"]
+        )
+        pending = [it for it in items if it.memory_id not in existing]
+        if pending:
+            self.memories.add(
+                ids=[it.memory_id for it in pending],
+                documents=[it.content for it in pending],
+                embeddings=[it.embedding for it in pending],
+                metadatas=[
+                    {
+                        "session_id": session_id,
+                        **(
+                            it.metadata.model_dump(exclude_none=True)
+                            if it.metadata
+                            else {}
+                        ),
+                    }
+                    for it in pending
+                ],
+            )
+        return {"added": len(pending), "skipped": len(items) - len(pending)}
 
     def upsert_memory(
         self,

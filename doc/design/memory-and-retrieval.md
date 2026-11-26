@@ -43,7 +43,7 @@
 | dialogue 段 | `dialogue:` sha256(session_id, first_log_id, last_log_id, content) | 会话重归因不重复 |
 | web 片 | `web:` sha256(url, 全文) + `:c{i}` 片序号 | 同页重抓正文不变→片界稳定→原地刷新；正文变→全新 id 无孤儿 |
 
-写入语义统一为「传稳定 id → 已存在则跳过」（`add_personality_event`/`add_memory`），跳过时不重置 recall_count/added_at 等运行态字段。
+写入语义统一为「传稳定 id → 已存在则跳过」（`add_personality_event`/`add_memory`/`add_memories_embedded` 批量路径同此语义），跳过时不重置 recall_count/added_at 等运行态字段。
 
 web 片 id 的设计要点：
 
@@ -51,7 +51,7 @@ web 片 id 的设计要点：
 - 「全文」= 抽取层填充的 `WebDoc.original_content`（纯抽取正文，不含 title；改进 83 起）。**哈希基准必须是 query 无关的原文**：LLM 摘取版随问法变化，做基准会因 base_id 漂移积累重复分片。无原文的退化路径（snippet 透传/抽取失败）回退 page_content。
 - 片序号 `:c{i}` 从正文切分自然派生，切口稳定（见 #3）故序号稳定。
 - 存量旧单文档 web 记忆（改进 76 之前）不迁移，靠 prune 自然消亡；改进 83 哈希基准切换后，存量按摘取版哈希的 web 片同样一次性失配、重新写入一轮，过渡期新旧并存至旧套 90 天 prune 消亡（检索噪音翻倍，无害）。
-- **沉淀闸（D-5）**：`_log_dialogue` 的沉淀循环只收 `extracted=True` 的全文文档——透传 snippet、`web_extract_max_pages` 之外的未抓正文、抓取失败残留一律不写入长期 memories（`web_extract_max_pages<=0` 时零沉淀属预期）。snippet 级文档仍走 prompt 与 `dialogue_vector_refs` 审计登记，只是不进记忆库。
+- **沉淀闸（D-5）**：`_log_dialogue` 的沉淀循环只收 `extracted=True` 的全文文档——透传 snippet、`web_extract_max_pages` 之外的未抓正文、抓取失败残留一律不写入长期 memories（`web_extract_max_pages<=0` 时零沉淀属预期）。snippet 级文档仍走 prompt 与 `dialogue_vector_refs` 审计登记，只是不进记忆库。执行形态（改进 112）：响应内一次批量 embed + 后台按 doc 幂等写入（队列满/已停同步降级），闸语义不变。
 
 web **管道文档**（web 子管道内流转的 WebDoc）身份即 metadata.url，无独立 id——勿与片 id 混淆：前者是管道引用键，后者是落库幂等键。
 
@@ -68,7 +68,7 @@ web **管道文档**（web 子管道内流转的 WebDoc）身份即 metadata.url
 | 预算 | `memory_dialogue_chunk_chars=400` | `memory_web_chunk_chars=400` |
 | overlap | 2 行（约一轮对话） | 40 字符（≤10%） |
 | 单行/片超预算 | 行内预切分，片段共享同一 log id | 不适用（正文连续） |
-| 写入方 | 离线归因（会话整体） | 在线管道（每轮逐片） |
+| 写入方 | 离线归因（会话整体） | 在线管道（每轮：响应内批量 embed + 后台按 doc 幂等写入，改进 112） |
 | overlap 语义 | 段首 overlap 行计入字符预算，段内容（含 overlap）严格 ≤ 预算（overlap 合计超预算时丢弃最旧行） | 下一片起点回退 overlap 后推进到最近句读，保证切口稳定、循环前进 |
 
 **overlap 的定位与对标**：overlap 是防「跨边界信息丢失」的保险——跨两片的一句话保证至少一片完整；形态为业界滑窗标准（下一片头复制上一片尾，与 LangChain `chunk_overlap` 同构），非自定义发明。参数对标业界基准 10-20%（NVIDIA 在 FinanceBench 实测 15% 最佳）：web 40 字/400 字 = 10%，压基准下沿；dialogue 2 行低于基准线，属刻意保守——行级粒度保证「整轮对话」不被切断（对应「整句重叠优于裸字符重叠」的推荐），代价是边界覆盖略薄。重叠内容重复计存储与嵌入成本、>20% 后收益递减（检索结果重复、稀释 top-k 多样性），故不取更高值；待积累检索日志后可按「相邻片同进 top-k 频率」实证再标定。

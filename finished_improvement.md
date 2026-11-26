@@ -373,3 +373,15 @@
     - **personality.loaded 日志补 line_count**：details 增 `line_count=len(pack.sample_lines)`（加载日志事件，非 chroma metadata）。
     - **restore 批量化（顺手）**：`restore_collection_backup` 逐条 embed+add → 过滤 existing 后单次 embed + 单次 coll.add。report 语义（restored/skipped）不变。依据实测：逐条 add 141ms/条（~138ms 固定写事务成本）vs 批量 3.2ms/条，2,642 条恢复约 6 分钟→约 9 秒。非多进程，与已废弃 parallel=4 无关。
     - 测试 +5 净新用例：新 test_chroma_over_budget.py 3 例（add_personality_event 长 context 告警+不阻断落库 / query_memories 告警 / 短文本零触发）；test_chroma_backup 增 test_restore_batches_embed_and_add（3 条备份 embed/add 各 1 次 + 二次跳过零调用——含 _probe_dim 按 fn 身份缓存的探针预热处理）；test_cli 引用渲染用例适配新格式并加 kind:digest 截断断言。全量基线：**409 passed, 1 skipped / 62s**（上一基线 405）。无设计契约变更，doc/design 不动。
+
+
+112. ✅ **web 记忆沉淀异步化**（按 2026-11-25 已定方案 a+d 组合实施，2026-11-26；用户修订：drain 全程日志 + TUI 等待提示）：
+    - **问题**：`_log_dialogue` 的 web 沉淀循环在响应关键路径上——逐片 add_memory（每片 1 次 embedding 0.3-0.65s + 幂等 get + add 两次往返），典型 2-10 片 ≈ 1-7s 全部计在用户等待里。
+    - **chroma.py 批量原语**：`EmbeddedMemoryItem` dataclass + `embed_memory_texts()`（fn 公开薄封装）+ `add_memories_embedded(session_id, items)`——批量 get 幂等过滤（保 recall_count/added_at，语义对齐 add_memory）+ 单次 coll.add；失败隔离粒度=doc（coll.add 原子）。
+    - **graph.py 抽取**：`_persist_web_memories`——D-5 闸不变 → 每片 `_warn_if_over_budget` → **响应内一次批量 embed**（失败记 `chat.web_memory_embed_failed` 跳过本轮，不阻断 turn）→ 按 doc 生成自带 try/except 的任务闭包（失败记既有 `chat.web_memory_write_failed`）→ 逐组交 `background_runner`。`DialogueGraph.__init__` 增可选 `background_runner`，**默认 None = 同步内联，既有测试行为不变**。
+    - **runtime.py 执行器**：`_BackgroundTaskQueue`——daemon 单 worker + 有界队列（64，模块常量）；submit 永不阻塞：队列满/已停**同步内联降级**（`runtime.task_queue_fallback`，reason=queue_full/closed）；「closed 标志 + 空队列退出」替代哨兵，submit/stop 同锁消除提交-停止竞态；`Runtime` 增 `task_queue` 字段，start 先队列后调度器、stop 先 drain 后调度器；`build_runtime()` 注入 `queue.submit`（server 注入路径 runtime=None → 无 runner → 同步兜底，零线程噪音）。
+    - **drain 日志（用户要求）**：`runtime.task_queue_draining`（pending）→ `runtime.task_queue_drained`（drained）/ 超时 `runtime.task_queue_stop_timeout`（remaining）。
+    - **TUI 等待提示（用户要求）**：cli.py `_stop_runtime_with_notice(runtime, first_delay=1.0, repeat_delay=2.0)`——计时线程在 drain 超 1s 后打印「正在等待后台记忆写入完成（剩余 N 个任务）…」（此后每 2s 重复），快速退出零打印；延迟参数可注入，测试不阻塞真实时间。server 保持裸 `runtime.stop()`。
+    - **退出收尾零改动**：CLI finally 已调 `runtime.stop()`（改用 helper）；server lifespan shutdown 已调 `runtime.stop()`——drain 自动生效。
+    - 测试 +10 净新用例：新 test_web_memory_async.py 4 例（runner 解耦：chat 返回时未写入、手动任务后落库 / persist 失败不阻断 + 事件 / embed 失败不阻断 + 事件 / 批量幂等不翻倍）；新 test_task_queue.py 4 例（draining/drained 日志、队列满内联 fallback、stop 后内联、stop 超时 warning）；test_cli 2 例（慢 drain 打印提示含剩余数 / 快退出静默）；test_log_dialogue_transaction 写失败用例 seam 从 add_memory 迁到 add_memories_embedded（语义不变）。全量基线：**419 passed, 1 skipped / 80s**（上一基线 409）。
+    - 文档同步：online-pipeline.md #2 log_dialogue 节点卡 + #6 沉淀条 + #7 降级链（增 embed 失败/单 doc 失败/队列满三行）；memory-and-retrieval.md 写入语义/沉淀闸/切片表写入方三处。00-index 路由自查无漂移。

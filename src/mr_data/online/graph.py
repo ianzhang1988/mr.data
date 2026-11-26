@@ -9,7 +9,7 @@ from langgraph.graph import StateGraph, END
 from mr_data.config import settings
 from mr_data.db import PostgresStore, ChromaStore
 from mr_data.db.chunking import split_text_chunks
-from mr_data.db.chroma import web_chunk_base_id
+from mr_data.db.chroma import EmbeddedMemoryItem, _warn_if_over_budget, web_chunk_base_id
 from mr_data.llm import LLMClient
 from mr_data.llm.tokenizer import TokenCounter
 from mr_data.logging import get_logger
@@ -242,6 +242,7 @@ class DialogueGraph:
         llm: Optional[LLMClient] = None,
         web_search: Optional[WebSearchTool] = None,
         enable_web_search: Optional[bool] = None,
+        background_runner: Optional[Callable[[Callable[[], None]], None]] = None,
         logger: Optional = None,
     ):
         self.pg = pg_store or PostgresStore()
@@ -254,6 +255,9 @@ class DialogueGraph:
         )
         self.logger = logger or get_logger("mr_data.online")
         self.prompt_assembler = PromptAssembler(self.llm)
+        # 改进 112：web 沉淀后台执行器（接收无参任务闭包）。None = 同步内联，
+        # 行为与改进前一致；Runtime 装配时注入有界队列 submit。
+        self._background_runner = background_runner or (lambda fn: fn())
         self.graph = self._build_graph()
 
     def _build_graph(self):
@@ -1047,45 +1051,16 @@ class DialogueGraph:
                     )
             self.pg.insert_dialogue_vector_refs(assistant_log_id, vector_refs)
 
-        # 把网络资料作为世界知识分片写入记忆向量库（PG 事务外，逐片失败隔离）。
-        # add_memory 幂等：同 id 已存在则跳过（保留 recall_count/added_at 等），
-        # 同页重抓正文不变时同 id 原地刷新；正文变化则 base_id 变化、新 id 全新
-        # 写入，不会产生孤儿分片。
+        # 把网络资料作为世界知识分片写入记忆向量库（改进 112：响应内批量
+        # embed + 后台按 doc 幂等写入；默认 runner 同步内联，行为同改进前）。
         retrieval_query = state.get("search_query") or state.get(
             "retrieval_query") or user_input
-        retrieved_at = datetime.now(timezone.utc).isoformat()
-        for doc in web_docs:
-            # 沉淀闸（D-5）：只收 extracted 全文文档；透传 snippet、抓取失败残留
-            # （extracted=False）一律不写入长期 memories。web_extract_max_pages<=0
-            # 时所有 doc 均为 snippet 透传，零沉淀属预期。
-            if not doc.metadata.extracted:
-                continue
-            title = doc.metadata.title
-            url = doc.metadata.url
-            for i, (chunk_id, chunk) in enumerate(_web_memory_chunks(doc)):
-                try:
-                    self.chroma.add_memory(
-                        session_id="",
-                        content=chunk,
-                        memory_id=chunk_id,
-                        metadata=WebMemoryMetadata(
-                            url=url,
-                            title=title,
-                            retrieved_at=retrieved_at,
-                            retrieval_session_id=session_id,
-                            query=retrieval_query,
-                            chunk_index=i,
-                        ),
-                    )
-                except Exception as exc:
-                    self.logger.warning(
-                        "Web memory write failed, skipped",
-                        extra={
-                            "event": "chat.web_memory_write_failed",
-                            "session_id": session_id,
-                            "details": {"chunk_id": chunk_id, "url": url, "error": str(exc)},
-                        },
-                    )
+        self._persist_web_memories(
+            web_docs,
+            retrieval_query,
+            datetime.now(timezone.utc).isoformat(),
+            session_id,
+        )
 
         self.logger.info(
             "Logged dialogue turn",
@@ -1107,6 +1082,103 @@ class DialogueGraph:
         )
 
         return {**state, "assistant_log_id": assistant_log_id}
+
+    def _persist_web_memories(
+        self,
+        web_docs,
+        retrieval_query: str,
+        retrieved_at: str,
+        session_id: str,
+    ) -> None:
+        """把网络资料沉淀为长期记忆（PG 事务外，改进 112 异步化）。
+
+        流程：先在响应内做一次**批量 embed**（消除逐片往返），再按 doc 分组
+        提交 background_runner 做幂等写入（runner=None 时同步内联，行为与
+        改进前一致）。幂等语义不变：同 id 已存在则跳过（保留 recall_count/
+        added_at）；正文变化则 base_id 变化、新 id 全新写入，无孤儿分片。
+        失败降级：批量 embed 失败 → 记 chat.web_memory_embed_failed 并跳过
+        本轮沉淀；单 doc 写入失败 → 按 doc 隔离记 chat.web_memory_write_failed。
+        均不阻断对话。
+        """
+        # D-5 沉淀闸：只收 extracted 全文文档；透传 snippet、抓取失败残留
+        # （extracted=False）一律不写入长期 memories。web_extract_max_pages<=0
+        # 时所有 doc 均为 snippet 透传，零沉淀属预期。
+        per_doc: list[tuple[object, list[tuple[str, str]]]] = []
+        for doc in web_docs:
+            if not doc.metadata.extracted:
+                continue
+            chunks = _web_memory_chunks(doc)
+            if chunks:
+                per_doc.append((doc, chunks))
+        if not per_doc:
+            return
+
+        # 响应内一次批量嵌入。整体失败降级：跳过本轮沉淀，不阻断 turn。
+        try:
+            all_texts = [chunk for _, chunks in per_doc for _, chunk in chunks]
+            for text in all_texts:
+                _warn_if_over_budget("web_memory_persist", text)
+            embeddings = self.chroma.embed_memory_texts(all_texts)
+        except Exception as exc:
+            self.logger.warning(
+                "Web memory batch embedding failed, skipped this turn",
+                extra={
+                    "event": "chat.web_memory_embed_failed",
+                    "session_id": session_id,
+                    "details": {"error": str(exc)},
+                },
+            )
+            return
+
+        offset = 0
+        for doc, chunks in per_doc:
+            url = doc.metadata.url
+            title = doc.metadata.title
+            items = []
+            for i, (chunk_id, chunk) in enumerate(chunks):
+                items.append(
+                    EmbeddedMemoryItem(
+                        memory_id=chunk_id,
+                        content=chunk,
+                        embedding=embeddings[offset],
+                        metadata=WebMemoryMetadata(
+                            url=url,
+                            title=title,
+                            retrieved_at=retrieved_at,
+                            retrieval_session_id=session_id,
+                            query=retrieval_query,
+                            chunk_index=i,
+                        ),
+                    )
+                )
+                offset += 1
+            self._background_runner(
+                self._make_web_memory_task(items, url, session_id)
+            )
+
+    def _make_web_memory_task(self, items, url, session_id):
+        """单 doc 的幂等写入任务闭包；自带 try/except——同步/后台同一份容错。"""
+        first_chunk_id = items[0].memory_id
+
+        def _task() -> None:
+            try:
+                self.chroma.add_memories_embedded("", items)
+            except Exception as exc:
+                self.logger.warning(
+                    "Web memory write failed, skipped",
+                    extra={
+                        "event": "chat.web_memory_write_failed",
+                        "session_id": session_id,
+                        "details": {
+                            "chunk_count": len(items),
+                            "chunk_id": first_chunk_id,
+                            "url": url,
+                            "error": str(exc),
+                        },
+                    },
+                )
+
+        return _task
 
     def _load_recent_messages(self, session_id: str) -> list[DialogueMessage]:
         """Load the most recent dialogue turns from Postgres into DialogueState messages."""

@@ -56,7 +56,7 @@ LLM 批量相关性过滤（开关 `enable_memory_relevance_filter`，**默认�
 管道核心：组装 prompt（#4）→ 结构化生成 → 引用对账（#5）。回复三级降级见 #7。
 
 ### log_dialogue
-PG 事务写 4 步（user 日志、assistant 日志、维度 refs、vector refs），随后 PG 事务外逐片写 web 记忆（折中形态，见 D-81 与 offline-attribution#6）。
+PG 事务写 4 步（user 日志、assistant 日志、维度 refs、vector refs）——事务边界不变（折中形态见 D-81 与 offline-attribution#6）。随后 web 记忆沉淀（改进 112 异步化）：响应内一次**批量 embed**，按 doc 生成任务闭包提交 `_BackgroundTaskQueue` 后台幂等写入（`add_memories_embedded`）；队列满/已停**同步降级**不丢任务，测试注入路径 runner=None 全程同步内联、行为同改进前。退出时 `Runtime.stop()` 先 drain 队列（`runtime.task_queue_draining/drained` 日志；TUI 等待超 1s 打印提示）。
 
 ## 3. DialogueState 契约表
 
@@ -123,7 +123,7 @@ context 材料从 system 拆到 assistant 消息（XML 标签分类），system 
 1. **搜索**：7 家 provider（DuckDuckGo/SearXNG/Brave/Bing/Google CSE/百度/360）按 `web_search_providers` 配置顺序调用，失败或无结果自动降级下一家；各家返回键差异归一化为 WebDoc。
 2. **正文提取**（PageExtractor）：requests 单次抓取（跟随重定向，最终 URL 即真实 URL）→ trafilatura 主解析 → BeautifulSoup 兜底；无 charset 头站点用 apparent_encoding 修正防中文乱码；超 `web_extract_max_length`（100,000 字符归档级上限，Tika 100K / Claude Code 100KB 锚点）截断——截尾附省略标记并记 `web.extract_truncated`。成功后 `metadata.url` 换真实 URL、原链接留 `source_url`，并填 `WebDoc.original_content` 纯抽取正文（记忆入库/分片哈希基准，不含 title）——重定向链接（百度/360 跳转）由此归一。提取失败保留原 snippet 文档。
 3. **相关性过滤**（`filter_web_docs`，开关 `enable_web_doc_extraction` 默认开）：逐文档 LLM 判断——相关则摘取相关内容替换正文（`llm_extracted=True`），不相关丢弃；整份 filter prompt（system+user_input+page_content）受 `web_filter_max_tokens`（32K）总预算约束，超额时**纯头部**截「发给 LLM 的副本」（源 doc 不动）并记 `web.filter_prompt_truncated`；单文档失败保留原文，全过滤为空保留全部。
-4. **沉淀**：见 [memory-and-retrieval.md](memory-and-retrieval.md#2)——400 字/片、URL+原文哈希 id（`original_content or page_content`）、add_memory 幂等、逐片失败隔离；prompt 用摘取版、入库用原文双轨（同页不同问法不再产生重复分片）。
+4. **沉淀**：见 [memory-and-retrieval.md](memory-and-retrieval.md#2)——400 字/片、URL+原文哈希 id（`original_content or page_content`）、add_memory 幂等；失败隔离粒度=doc（coll.add 原子）。**执行异步化**（改进 112）：响应内批量 embed + 后台按 doc 幂等写入，队列满/已停同步降级，见 #2 log_dialogue。prompt 用摘取版、入库用原文双轨（同页不同问法不再产生重复分片）。
 
 ## 7. 降级链总表
 
@@ -151,7 +151,9 @@ context 材料从 system 拆到 assistant 消息（XML 标签分类），system 
 | assemble 生成 | 纯文本也失败 | 静态兜底文案，当轮照常落库 | 用户看到次优回复 > 无回复 |
 | assemble 压缩 | LLM 压缩失败 / 压缩结果超发 | 硬截断到位（token 回验） | 预算铁律不可破：无论成功或失败，分段结果 token ≤ 目标，分段之和 ≤ 预算 ⇒ 总量必然 ≤ 预算 |
 | log_dialogue | PG 事务失败 | **整轮回滚，异常穿透到 chat()**；REPL 捕获后 continue | 对话数据写入不可静默（D-80）；`_log_dialogue` 失败 = user/assistant/ refs 任何一步失败 |
-| log_dialogue | 单 web 记忆片写失败 | 跳过该片继续其余 | Chroma 侧故障隔离 |
+| log_dialogue | 单 web 记忆 doc 写失败 | 跳过该 doc 继续其余 + `chat.web_memory_write_failed` | Chroma 侧故障隔离（粒度=doc：响应内已批量 embed，后台单次 coll.add 原子） |
+| log_dialogue | web 沉淀批量 embed 失败 | 跳过本轮沉淀 + `chat.web_memory_embed_failed` | 不阻断对话；同页重抓时同 id 幂等重试 |
+| log_dialogue | 后台队列满 / 已停止 | 同步内联执行（任务不丢）+ `runtime.task_queue_fallback`（reason=queue_full/closed） | 响应关键路径永不阻塞；退出收尾 stop() drain（超时记 `runtime.task_queue_stop_timeout`） |
 
 ## 8. 事件回调（on_event）
 

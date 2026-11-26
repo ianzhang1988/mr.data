@@ -20,6 +20,8 @@
 
 113. ✅ 向量库语料适配与收尾小项（逐项拍板全部实施，详见 finished_improvement.md #113）。
 
+112. ✅ web 记忆沉淀异步化（按已定方案 a+d 实施，含 drain 日志与 TUI 等待提示，详见 finished_improvement.md #112）。
+
 111. ✅ pending_decisions.md X-2/X-3 最后两条拍板实施：run() prune 异常保护（completed 照常发射+prune_failed 事件）；update_user_identity protected 守卫下沉 store 层（只拒 name/role、description-only 合法）。pending_decisions 全量清零。详见 finished_improvement.md #111。
 
 110. ✅ pending_decisions.md X-4：embedding 指纹维度腿改实测——新增 _probe_dim 探针（启动探测+惰性补探测+chroma.embedding_dim_probed 日志），删除 embedding_dim 配置项（含 FastembedEmbedding/JinaEmbedding 死 dim 参数），换模型漂移触发重建自愈。详见 finished_improvement.md #110。

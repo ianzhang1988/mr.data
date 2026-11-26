@@ -208,10 +208,12 @@ def test_web_memory_write_failure_does_not_abort_turn(
     )
     state = _build_state(pg, test_session_id)
 
-    def _failing_add_memory(*args, **kwargs):
+    def _failing_add(*args, **kwargs):
         raise RuntimeError("模拟 Chroma 故障")
 
-    monkeypatch.setattr(chroma_store, "add_memory", _failing_add_memory)
+    # 改进 112：写入 seam 从逐片 add_memory 移到批量 add_memories_embedded
+    # （graph 无 runner → 同步内联执行，失败隔离语义不变）。
+    monkeypatch.setattr(chroma_store, "add_memories_embedded", _failing_add)
 
     result = graph._log_dialogue(state)
     assistant_log_id = result["assistant_log_id"]

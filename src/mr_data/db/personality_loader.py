@@ -107,6 +107,7 @@ def load_personality_pack(path: Optional[str] = None) -> PersonalityPack:
                     "path": str(file_path),
                     "name": pack.identity.name,
                     "dimension_count": len(pack.dimensions),
+                    "line_count": len(pack.sample_lines),
                 },
             },
         )

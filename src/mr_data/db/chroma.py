@@ -24,6 +24,29 @@ from mr_data.models import (
 logger = get_logger("mr_data.chroma")
 
 
+def _warn_if_over_budget(entry: str, text: str) -> None:
+    """embedding 输入超字符启发式阈值时记 warning（不阻断）。
+
+    阈值取 config.embedding_max_tokens×4（中英混合保守口径）。fastembed
+    enable_truncation 保头截尾，超长会先丢 context 尾部的 DATA 台词——
+    当前语料 max 389 token 零触发，纯防御遥测。
+    """
+    threshold = settings.embedding_max_tokens * 4
+    char_count = len(text)
+    if char_count > threshold:
+        logger.warning(
+            "Embedding input over character budget, will be truncated by the model",
+            extra={
+                "event": "chroma.embedding_input_over_budget",
+                "details": {
+                    "entry": entry,
+                    "char_count": char_count,
+                    "threshold": threshold,
+                },
+            },
+        )
+
+
 def _stable_doc_id(kind: str, *parts: str) -> str:
     """Derive a deterministic document id from the natural key parts of a write.
 
@@ -101,6 +124,7 @@ class ChromaStore:
         if personality_embedding_fn is None or memory_embedding_fn is None:
             default_embedding_fn = JinaEmbedding(
                 model_name=settings.embedding_model,
+                cache_dir=settings.embedding_cache_dir,
             )
         self._personality_embedding_fn = personality_embedding_fn or default_embedding_fn
         self._memory_embedding_fn = memory_embedding_fn or default_embedding_fn
@@ -271,20 +295,20 @@ class ChromaStore:
 
         documents = payload.get("documents", [])
         existing_ids = set(coll.get(ids=[d["id"] for d in documents])["ids"]) if documents else set()
-        restored = 0
-        skipped = 0
-        for entry in documents:
-            if entry["id"] in existing_ids:
-                skipped += 1
-                continue
-            embedding = embedding_fn([entry["document"]])[0]
+        skipped = sum(1 for entry in documents if entry["id"] in existing_ids)
+        pending = [entry for entry in documents if entry["id"] not in existing_ids]
+        if pending:
+            # 批量化（改进 113）：逐条 add 每次 ~138ms 固定写事务成本（sqlite
+            # 落盘 + HNSW 持久化），2,642 条恢复约 6 分钟 vs 批量约 9 秒。
+            # 单次 embed + 单次 add；report 语义不变。
+            embeddings = embedding_fn([entry["document"] for entry in pending])
             coll.add(
-                ids=[entry["id"]],
-                documents=[entry["document"]],
-                embeddings=[embedding],
-                metadatas=[entry["metadata"] or {}],
+                ids=[entry["id"] for entry in pending],
+                documents=[entry["document"] for entry in pending],
+                embeddings=list(embeddings),
+                metadatas=[entry["metadata"] or {} for entry in pending],
             )
-            restored += 1
+        restored = len(pending)
         logger.info(
             "Restored Chroma collection backup",
             extra={
@@ -325,6 +349,7 @@ class ChromaStore:
         # Embed the full context if available; otherwise fall back to the utterance.
         # Jina v2 requires no document prefix; the stored document is the raw text.
         embedding_text = event.context if event.context else event.content
+        _warn_if_over_budget("add_personality_event", embedding_text)
         embedding = self._personality_embedding_fn([embedding_text])[0]
         self.personality.add(
             ids=[doc_id],
@@ -360,6 +385,7 @@ class ChromaStore:
         return doc_ids
 
     def query_personality(self, query: str, top_k: int = 5) -> list[PersonalityDoc]:
+        _warn_if_over_budget("query_personality", query)
         query_embedding = self._personality_embedding_fn([query])[0]
         result = self.personality.query(query_embeddings=[query_embedding], n_results=top_k)
         docs = []
@@ -405,6 +431,7 @@ class ChromaStore:
         meta = {"session_id": session_id}
         if metadata:
             meta.update(metadata.model_dump(exclude_none=True))
+        _warn_if_over_budget("add_memory", content)
         embedding = self._memory_embedding_fn([content])[0]
         self.memories.add(
             ids=[doc_id],
@@ -425,6 +452,7 @@ class ChromaStore:
         meta = {"session_id": session_id}
         if metadata:
             meta.update(metadata.model_dump(exclude_none=True))
+        _warn_if_over_budget("upsert_memory", content)
         embedding = self._memory_embedding_fn([content])[0]
         self.memories.upsert(
             ids=[memory_id],
@@ -436,6 +464,7 @@ class ChromaStore:
 
     def query_memories(self, query: str, session_id: Optional[str] = None, top_k: int = 5) -> list[MemoryDoc]:
         where = {"session_id": session_id} if session_id else None
+        _warn_if_over_budget("query_memories", query)
         query_embedding = self._memory_embedding_fn([query])[0]
         result = self.memories.query(query_embeddings=[query_embedding], n_results=top_k, where=where)
         docs = []

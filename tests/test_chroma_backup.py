@@ -192,6 +192,47 @@ def test_restore_backup_recomputes_embeddings_and_is_idempotent(backup_store, mo
     assert store2.personality.count() == 3
 
 
+def test_restore_batches_embed_and_add(backup_store, monkeypatch):
+    """改进 113 批量化：待恢复文档单次 embed 调用 + 单次 coll.add。
+
+    逐条 add 每次 ~138ms 固定写事务成本（sqlite 落盘 + HNSW 持久化），
+    2,642 条恢复从约 6 分钟降到约 9 秒。
+    """
+    store = backup_store
+    _seed_personality(store, n=3)
+    store2 = _recreate_with_new_dim(monkeypatch, dim=16)
+    backup = next(p for p in _backup_files() if p.name.startswith("personality-"))
+
+    counts = {"embed": 0, "add": 0}
+    orig_fn = store2._personality_embedding_fn
+
+    def counting_fn(texts):
+        counts["embed"] += 1
+        return orig_fn(texts)
+
+    store2._personality_embedding_fn = counting_fn
+    # _probe_dim 按 fn 身份（id）缓存：换包装函数会惰性补探测，
+    # 预热缓存避免探针调用混入 embed 计数。
+    store2._probed_dims[id(counting_fn)] = 16
+
+    orig_add = chromadb.Collection.add
+
+    def counting_add(self, **kwargs):
+        counts["add"] += 1
+        return orig_add(self, **kwargs)
+
+    monkeypatch.setattr(chromadb.Collection, "add", counting_add)
+
+    report = store2.restore_collection_backup(backup)
+    assert report["restored"] == 3
+    assert counts == {"embed": 1, "add": 1}
+
+    # 二次执行全部跳过：embed/add 均不再调用
+    report2 = store2.restore_collection_backup(backup)
+    assert report2["restored"] == 0
+    assert counts == {"embed": 1, "add": 1}
+
+
 # ---------------------------------------------------------------------------
 # ephemeral 模式不导出
 # ---------------------------------------------------------------------------

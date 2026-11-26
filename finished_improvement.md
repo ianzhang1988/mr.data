@@ -364,3 +364,12 @@
     - **X-3 protected 守卫下沉 store 层**：`update_user_identity` 增加 protected 拒绝（postgres.py:355 一带，对齐 delete 模式）——**语义精确镜像 CLI pre-check**：只拒 name/role 变更，description-only 编辑合法（不能 blanket 拒绝，否则卡死 CLI 既有合法路径）；CLI 层友好提示保留，store 守卫为 server/未来调用方防御纵深。
     - 测试 +2：X-2 空会话 run + prune 抛错 → completed 照常 + prune_failed 事件 + 不穿透；X-3 store 层改名/改 role 拒 + description-only 合法（锁死非 blanket 语义）。实施插曲：caplog 捕获 0 事件——`get_logger` 惰性配置在引擎构造时重置 propagate，须先构造引擎再开传播；CLI 用例过时 docstring（「store 层无守卫」）同步更新。全量基线：**405 passed, 1 skipped / 54s**（上一基线 403 + 2 新用例）。
     - **pending_decisions.md 自此全部清零**（D 系列 18 条 + L 系列 3 条 + X 系列 4 条均闭环）。
+
+
+113. ✅ **向量库语料适配与收尾小项**（逐项拍板全部实施，2026-11-26）——前接召回基线测试（review/recall_baseline_20261117.md，20 探针 12 可接受、3 弱点记档接受、优化方向经用户裁定不做）：
+    - **语言锚定（P0）**：`guidance_text`（人格素材规则后）加硬措辞「素材的语言（例如英文台词）不代表你的回复语言，必须始终使用与用户输入相同的语言回复，禁止模仿素材的语言作答」；`format_instruction` 首句同锚「回复语言必须始终与用户输入的语言一致」。位置选 system priority 100 的 guidance/format 段，不被预算裁剪。防 LLM 拿英文 TNG 台词素材模仿英文回复中文用户。
+    - **embedding 超预算防御日志**：chroma.py 新增 `_warn_if_over_budget(entry, text)`——阈值 `embedding_max_tokens×4`（2048 字符，从 settings 现算）记 `chroma.embedding_input_over_budget` warning（details: entry/char_count/threshold），不阻断。挂 5 个 embedding 入口（add_personality_event/add_memory/upsert_memory/query_personality/query_memories）。依据：fastembed enable_truncation 保头截尾，超长先丢 context 尾部台词；本语料 max 389 token 零触发，纯防御遥测。
+    - **CLI 引用打印格式**：` — {完整id}`（69 字符 kind:sha256）→ ` · {截断id}`——kind:digest 形态截 12 位（`line:832a8c56c3d4`），无冒号整体截 12 字符。仅展示层，ref.id 原值不动。
+    - **personality.loaded 日志补 line_count**：details 增 `line_count=len(pack.sample_lines)`（加载日志事件，非 chroma metadata）。
+    - **restore 批量化（顺手）**：`restore_collection_backup` 逐条 embed+add → 过滤 existing 后单次 embed + 单次 coll.add。report 语义（restored/skipped）不变。依据实测：逐条 add 141ms/条（~138ms 固定写事务成本）vs 批量 3.2ms/条，2,642 条恢复约 6 分钟→约 9 秒。非多进程，与已废弃 parallel=4 无关。
+    - 测试 +5 净新用例：新 test_chroma_over_budget.py 3 例（add_personality_event 长 context 告警+不阻断落库 / query_memories 告警 / 短文本零触发）；test_chroma_backup 增 test_restore_batches_embed_and_add（3 条备份 embed/add 各 1 次 + 二次跳过零调用——含 _probe_dim 按 fn 身份缓存的探针预热处理）；test_cli 引用渲染用例适配新格式并加 kind:digest 截断断言。全量基线：**409 passed, 1 skipped / 62s**（上一基线 405）。无设计契约变更，doc/design 不动。

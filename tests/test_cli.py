@@ -130,9 +130,15 @@ def test_chat_turn_exception_with_markup_escaped_and_loop_continues(monkeypatch)
 
 def test_chat_show_references_rendering(monkeypatch):
     """改进 D.20：--show-references 渲染 references 摘要列表，
-    不再 json.dumps 打印 blocks。"""
+    不再 json.dumps 打印 blocks。
+
+    改进 113：id 由 ` — {完整id}` 改为 ` · {截断id}`——kind:digest 形态截
+    12 位（line:832a8c56c3d4），无冒号整体截 12 字符。"""
     refs = [
         SimpleNamespace(id="doc-1", source_type="web", summary="网页摘要"),
+        SimpleNamespace(
+            id="line:" + "a" * 64, source_type="line", summary="台词摘要"
+        ),
     ]
 
     class FakeGraph(_FakeDialogueGraph):
@@ -149,7 +155,8 @@ def test_chat_show_references_rendering(monkeypatch):
     result = runner.invoke(app, ["chat", "--show-references"])
 
     assert result.exit_code == 0
-    assert "[web] 网页摘要 — doc-1" in result.output
+    assert "[web] 网页摘要 · doc-1" in result.output
+    assert f"[line] 台词摘要 · line:{'a' * 12}" in result.output
     assert '"references":' not in result.output  # json.dumps 痕迹已移除
 
 

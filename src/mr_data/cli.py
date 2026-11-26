@@ -328,7 +328,14 @@ def chat(
             if show_references and result.references:
                 rprint("[dim]引用：[/dim]")
                 for ref in result.references:
-                    line = f"[{ref.source_type}] {ref.summary} — {ref.id}"
+                    # 改进 113：完整 id 是 kind:64位sha256，展示截断为 kind:12位。
+                    rid = ref.id
+                    if ":" in rid:
+                        kind, _, digest = rid.partition(":")
+                        rid = f"{kind}:{digest[:12]}"
+                    else:
+                        rid = rid[:12]
+                    line = f"[{ref.source_type}] {ref.summary} · {rid}"
                     rprint(f"  {escape(line)}")
 
     finally:

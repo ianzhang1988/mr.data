@@ -12,10 +12,13 @@
 
 # 待改进
 
-暂无。
+（当前无待改进项；其余候选在下方「未来可选增强」）
+
 
 # 已完成的改进项
 （保留最近三条，完成的条目放到 finished_improvement.md 中归档；35-108 已迁移归档）
+
+113. ✅ 向量库语料适配与收尾小项（逐项拍板全部实施，详见 finished_improvement.md #113）。
 
 111. ✅ pending_decisions.md X-2/X-3 最后两条拍板实施：run() prune 异常保护（completed 照常发射+prune_failed 事件）；update_user_identity protected 守卫下沉 store 层（只拒 name/role、description-only 合法）。pending_decisions 全量清零。详见 finished_improvement.md #111。
 

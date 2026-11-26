@@ -10,11 +10,13 @@
 
 ## 测试
 
-注意原则 doc/testing-guidelines.md
+写/改测试前必读原则 doc/testing-guidelines.md（断言形态以该文档为准，既有测试文件风格不一定合规）。提交前按该文档 §3.2 质检清单逐条自查，并在交付说明里明确「每个用例拦住什么 bug」。
 
 ```bash
 .venv/bin/python -m pytest tests/ -q
 ```
+
+**容器内 agent 注意**：`.venv` 归宿主机（容器外）使用，容器内解释器路径不同会被互相覆盖；容器内统一用 `.venv-ct`（首次 `UV_PROJECT_ENVIRONMENT=.venv-ct uv sync` 创建），即 `.venv-ct/bin/python -m pytest tests/ -q`。模型缓存在 `data/fastembed_cache/`（config.embedding_cache_dir）。
 
 **预期耗时与超时设置（重要，避免误判超时被杀）**：
 

@@ -14,3 +14,9 @@ logs/
 dist/
 build/
 code_struct
+
+# 召回测试 TUI 的向量库（scripts/recall_tui.py 生成，二进制不入库）
+data/personalities/recall_chroma/
+
+# 容器内专用 venv（容器内外解释器路径不同，.venv 归宿主机使用）
+.venv-ct/

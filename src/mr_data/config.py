@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     # 向量库 embedding 配置（personality / memories 集合共用同一模型；
     # jina v2 无 query/document 前缀要求，文本原样嵌入）
     embedding_model: str = "jinaai/jina-embeddings-v2-base-zh"
+    # fastembed 模型缓存目录（默认 <data_dir>/fastembed_cache）；默认在 /tmp 下
+    # 易失且本机页缓存不保留模型文件，锚定项目内避免反复下载/冷读
+    embedding_cache_dir: str | None = None
     # 嵌入截断上限（token）。截断发生在 fastembed 内部：load_tokenizer 读取模型
     # 自带 tokenizer_config.json 的 model_max_length（jina-embeddings-v2-base-zh
     # 为 512）并静默截断超长输入，本项目 embeddings.py 无法覆盖它。
@@ -189,6 +192,8 @@ class Settings(BaseSettings):
             self.pgembed_data_dir = str(Path(self.data_dir) / "pgembed")
         if not self.chroma_persist_dir:
             self.chroma_persist_dir = str(Path(self.data_dir) / "chroma")
+        if not self.embedding_cache_dir:
+            self.embedding_cache_dir = str(Path(self.data_dir) / "fastembed_cache")
         if not self.personality_file:
             self.personality_file = str(Path(self.data_dir) / "personalities" / "data.json")
         if not self.log_dir:

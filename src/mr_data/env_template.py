@@ -40,8 +40,8 @@ GROUPS: list[list[tuple]] = [
         ("e", "MR_DATA_LLM_API_KEY", None, True, []),
         ("e", "MR_DATA_LLM_MODEL", None, True, []),
         ("e", "MR_DATA_LLM_STRUCTURED_MODE", "auto", False, [
-            "结构化输出模式：auto（三级降级链 parse → json_object → prompt）/ parse（仅原生解析）/ prompt（仅 schema-in-prompt）",
-            "仅允许这三个值，其他值（含等号后留空）启动即报错",
+            "结构化输出模式：auto（三级降级链 parse → json_object → prompt）/ parse（仅原生解析）/ json_object（仅 JSON 模式，DeepSeek 等不支持原生 parse 的端点可钉死此档跳过探测）/ prompt（仅 schema-in-prompt）",
+            "仅允许这四个值，其他值（含等号后留空）启动即报错",
             "auto 档降级标记只管本轮，每轮 chat 入口重新探测；确认端点真不支持时的显式出口是 prompt 档",
         ]),
     ],

@@ -39,8 +39,9 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://api.deepseek.com/v1"
     llm_api_key: str = ""
     llm_model: str = "deepseek-flash"
-    # 结构化输出模式：parse（仅原生解析）/ prompt（仅 schema-in-prompt）/ auto
-    # （三级降级链 parse → json_object → prompt；降级标记只管本轮，每轮 chat 入口重探）
+    # 结构化输出模式：parse（仅原生解析）/ json_object（仅 JSON 模式，适合不支持原生
+    # parse 的端点如 DeepSeek，跳过每进程一次的 parse 探测）/ prompt（仅 schema-in-prompt）
+    # / auto（三级降级链 parse → json_object → prompt；降级标记只管本轮，每轮 chat 入口重探）
     llm_structured_mode: str = "auto"
 
     postgres_dsn: str = ""  # 留空且 use_pgembed=true 时使用嵌入式 PostgreSQL
@@ -211,9 +212,9 @@ class Settings(BaseSettings):
         if not self.tokenizer_model:
             # 空串让 tiktoken KeyError 被吞、token 计数静默降级 char/4
             self.tokenizer_model = "cl100k_base"
-        if self.llm_structured_mode not in {"parse", "prompt", "auto"}:
+        if self.llm_structured_mode not in {"parse", "json_object", "prompt", "auto"}:
             raise ValueError(
-                f"llm_structured_mode 仅允许 parse/prompt/auto，当前值："
+                f"llm_structured_mode 仅允许 parse/json_object/prompt/auto，当前值："
                 f"{self.llm_structured_mode!r}（.env 等号后留空请改为 auto 或删除该行）"
             )
         return self

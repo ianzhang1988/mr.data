@@ -169,6 +169,42 @@ def test_prompt_mode_merges_into_existing_system_message(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# llm_structured_mode = "json_object"
+# ---------------------------------------------------------------------------
+
+
+def test_json_object_mode_skips_parse_probe(monkeypatch):
+    """钉死 json_object 档：直走 JSON 模式（跳过 parse 探测），response_format 正确。"""
+    monkeypatch.setattr(settings, "llm_structured_mode", "json_object")
+    client = _make_client()
+    parse_completions = _FakeParseCompletions(content='{"value": 99}')
+    json_completions = _inject_api(
+        client, parse_completions, _FakeJsonObjectCompletions(content='{"value": 7}')
+    )
+
+    result = client.structured_chat([{"role": "user", "content": "给个数字"}], _SimpleResult)
+
+    assert result == {"value": 7}
+    assert parse_completions.parse_calls == 0
+    assert json_completions.create_calls == 1
+    assert json_completions.seen_response_formats == [{"type": "json_object"}]
+
+
+def test_json_object_mode_errors_propagate_no_fallback(monkeypatch):
+    """钉死档语义与 parse/prompt 对称：失败直接抛错，不降级 prompt。"""
+    monkeypatch.setattr(settings, "llm_structured_mode", "json_object")
+    client = _make_client()
+    _inject_api(
+        client,
+        _FakeParseCompletions(),
+        _FakeJsonObjectCompletions(error=_api_error("boom")),
+    )
+
+    with pytest.raises(APIError):
+        client.structured_chat([{"role": "user", "content": "给个数字"}], _SimpleResult)
+
+
+# ---------------------------------------------------------------------------
 # llm_structured_mode = "auto"
 # ---------------------------------------------------------------------------
 

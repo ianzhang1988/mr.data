@@ -92,6 +92,10 @@ class LLMClient:
 
         Behavior depends on ``settings.llm_structured_mode``:
         - ``"parse"``: only use the structured-parse endpoint; errors propagate.
+        - ``"json_object"``: only use json_object mode (server-guaranteed valid
+          JSON, schema enforced by prompt); errors propagate. Useful for
+          endpoints without native parse support (e.g. DeepSeek) to skip the
+          per-process parse probe.
         - ``"prompt"``: skip parse and use the schema-in-prompt fallback directly.
         - ``"auto"`` (default): three-tier ladder parse → json_object → prompt.
           Tier failures only swallow ``openai.APIError`` and the F-31 path's
@@ -105,6 +109,10 @@ class LLMClient:
             return self._structured_chat_via_prompt(messages, response_format, temperature)
         if mode == "parse":
             return self._structured_chat_via_parse(messages, response_format, temperature)
+        if mode == "json_object":
+            return self._structured_chat_via_json_object(
+                messages, response_format, temperature
+            )
         if self._parse_supported:
             try:
                 return self._structured_chat_via_parse(messages, response_format, temperature)

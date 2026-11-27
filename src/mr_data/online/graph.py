@@ -379,6 +379,55 @@ class DialogueGraph:
             return "personality"
         return "web" if state.get("needs_web_search") else "personality"
 
+    def _render_history_messages(
+        self,
+        messages: list[DialogueMessage],
+        token_budget: int,
+        session_id: str,
+        trim_event: str,
+    ) -> list[dict]:
+        """把最近 N 轮还原为真实 user/assistant 消息序列：预算内保留最近连续窗口，
+        装不下的最老整轮丢弃。回复生成与 think 共用同一渲染，保证两处 context 同源。"""
+        def _render_turn(m: DialogueMessage) -> str:
+            text = f"{'user' if m.role == 'user' else 'assistant'}: {m.content}"
+            if m.inner_monologue:
+                text += f"\n  内心独白：{m.inner_monologue}"
+            if any(block.references for block in m.blocks):
+                text += (
+                    f"\n  参考来源：{
+                        ', '.join(r.summary for block in m.blocks for r in block.references)}"
+                )
+            return text
+
+        counter = TokenCounter()
+        remaining = max(token_budget, 0)
+        turn_messages: list[dict] = []
+        kept_turns = 0
+        for m in reversed(messages):
+            content = _render_turn(m)
+            turn_tokens = counter.count(content)
+            if turn_tokens > remaining:
+                # 预算耗尽：该轮及所有更老的轮整体丢弃，保留最近连续窗口。
+                break
+            turn_messages.append(
+                {"role": "user" if m.role == "user" else "assistant",
+                 "content": content})
+            remaining -= turn_tokens
+            kept_turns += 1
+        turn_messages.reverse()
+
+        dropped_turns = len(messages) - kept_turns
+        if dropped_turns > 0:
+            self.logger.info(
+                "History turns trimmed to fit token budget",
+                extra={
+                    "event": trim_event,
+                    "session_id": session_id,
+                    "details": {"kept": kept_turns, "dropped": dropped_turns},
+                },
+            )
+        return turn_messages
+
     def _think(self, state: DialogueState) -> DialogueState:
         dimensions = state.get("dimensions", [])
         selected_ids = set(state.get("selected_dimension_ids", []))
@@ -389,21 +438,35 @@ class DialogueGraph:
             for dim in selected_dimensions
         ) or "（未特别选中）"
 
-        system = f"""你是一个查询改写与内心独白生成助手。请根据用户输入和本次应重点参考的性格维度，生成以下结构化字段：
-1. inner_monologue：用一句话描述你当前对用户意图的理解以及你打算如何回应（内心独白）。
+        system = f"""你是一个查询改写与内心独白生成助手。请根据用户输入、近期对话和本次应重点参考的性格维度，生成以下结构化字段：
+1. inner_monologue：以第一人称写一句你此刻的内心活动——你对用户这句话的观察、你的疑问或联想。它只是你在想什么，不是回应计划；不要在里面预演回复的内容或措辞，回复会另行生成。
 2. personality_query：用于检索性格向量库的简短语义查询（性格向量库中有你之前的思路、决定、内心独白、对话等），推荐用例如概念、理论、高层次抽象的用语。
 3. memory_query：用于检索记忆向量库的简短语义查询（记忆向量库中有过往对话、其他方式获取的信息，如文档、网页等）。
-4. needs_web_search：是否需要联网搜索来获取最新信息或事实验证。
-5. search_query：如需要搜索，提炼出的精准搜索关键词；否则留空。
+4. needs_web_search：当回答需要你无法可靠知道的信息时为 true——时效性强的内容（如近期、最新、排期、价格）、本地实时数据，或需要核实的事实；日常闲聊、你的既有知识和对话上下文中已有的信息能回答的为 false。此前因故障或结果无关而未完成的检索，用户要求重试时按原始需求重新判断——原需求需要搜索的为 true。
+5. search_query：如需要搜索，提炼出的精准搜索关键词；当前输入没有明确主题时，结合近期对话归纳检索主题；否则留空。
 
 本次应重点参考的性格维度：
 {selected_text}
 """
-        prompt = f"用户输入：{state['user_input']}\n请输出结构化决策："
+        user_prompt = f"用户输入：{state['user_input']}\n请输出结构化决策："
+
+        # 与回复生成同源的历史渲染：think 看见相同的近期对话，
+        # 「再试一下」类指代才能解析出未完成的检索主题。
+        counter = TokenCounter()
+        budget = settings.llm_context_token_limit \
+            - counter.count(system) - counter.count(user_prompt)
+        history_messages = self._render_history_messages(
+            state.get("messages", []), budget,
+            state["session_id"], "think.history_trimmed")
+        llm_messages = [
+            {"role": "system", "content": system},
+            *history_messages,
+            {"role": "user", "content": user_prompt},
+        ]
 
         try:
-            raw = self.llm.chat_structured(
-                system, prompt, response_format=ThinkDecision, temperature=0.3
+            raw = self.llm.structured_chat(
+                llm_messages, ThinkDecision, temperature=0.3
             )
             decision = ThinkDecision.model_validate(raw)
         except Exception as exc:
@@ -856,49 +919,14 @@ class DialogueGraph:
         base = build_messages(fitted)
 
         # 改进 74：把最近 N 轮还原为真实 user/assistant 消息序列拼入 llm_messages，
-        # 当前输入永远在最后；装不下的最老整轮丢弃。
-        def _render_turn(m: DialogueMessage) -> str:
-            text = f"{'user' if m.role == 'user' else 'assistant'}: {m.content}"
-            if m.inner_monologue:
-                text += f"\n  内心独白：{m.inner_monologue}"
-            if any(block.references for block in m.blocks):
-                text += (
-                    f"\n  参考来源：{
-                        ', '.join(r.summary for block in m.blocks for r in block.references)}"
-                )
-            return text
-
+        # 当前输入永远在最后；装不下的最老整轮丢弃。渲染与 think 共用同一方法。
         counter = TokenCounter()
         used = sum(counter.count(m["content"]) for m in base)
         remaining = settings.llm_context_token_limit - used
         remaining -= counter.count(user_input_text)
-        remaining = max(remaining, 0)
 
-        turn_messages: list[dict] = []
-        kept_turns = 0
-        for m in reversed(messages):
-            content = _render_turn(m)
-            turn_tokens = counter.count(content)
-            if turn_tokens > remaining:
-                # 预算耗尽：该轮及所有更老的轮整体丢弃，保留最近连续窗口。
-                break
-            turn_messages.append(
-                {"role": "user" if m.role == "user" else "assistant",
-                 "content": content})
-            remaining -= turn_tokens
-            kept_turns += 1
-        turn_messages.reverse()
-
-        dropped_turns = len(messages) - kept_turns
-        if dropped_turns > 0:
-            self.logger.info(
-                "History turns trimmed to fit token budget",
-                extra={
-                    "event": "chat.history_trimmed",
-                    "session_id": state["session_id"],
-                    "details": {"kept": kept_turns, "dropped": dropped_turns},
-                },
-            )
+        turn_messages = self._render_history_messages(
+            messages, remaining, state["session_id"], "chat.history_trimmed")
 
         llm_messages = base + turn_messages + [
             {"role": "user", "content": user_input_text}]

@@ -109,16 +109,21 @@ def test_web_docs_written_to_memory(fake_llm, test_session_id, pg_available, chr
     pg.create_session(test_session_id)
 
     # Force the think node to decide web search is needed for this turn.
-    def _force_web_search(system_prompt, user_prompt, response_format, temperature=0.2):
-        return {
-            "inner_monologue": "需要搜索",
-            "personality_query": user_prompt,
-            "memory_query": user_prompt,
-            "needs_web_search": True,
-            "search_query": user_prompt,
-        }
+    original_structured_chat = fake_llm.structured_chat
 
-    monkeypatch.setattr(fake_llm, "chat_structured", _force_web_search)
+    def _patched_structured_chat(messages, response_format, temperature=0.2):
+        if response_format.__name__ == "ThinkDecision":
+            user_prompt = messages[-1]["content"]
+            return {
+                "inner_monologue": "需要搜索",
+                "personality_query": user_prompt,
+                "memory_query": user_prompt,
+                "needs_web_search": True,
+                "search_query": user_prompt,
+            }
+        return original_structured_chat(messages, response_format, temperature)
+
+    monkeypatch.setattr(fake_llm, "structured_chat", _patched_structured_chat)
 
     graph = DialogueGraph(
         pg_store=pg,
@@ -347,11 +352,12 @@ def test_assemble_and_generate_returns_references(
     pg = PostgresStore()
     pg.create_session(test_session_id)
 
-    original_chat_structured = fake_llm.chat_structured
+    # think 与回复生成都走 messages 版 structured_chat。
+    original_structured_chat = fake_llm.structured_chat
 
-    def _patched_chat_structured(system_prompt, user_prompt, response_format, temperature=0.2):
-        name = response_format.__name__
-        if name == "ThinkDecision":
+    def _patched_structured_chat(messages, response_format, temperature=0.2):
+        if response_format.__name__ == "ThinkDecision":
+            user_prompt = messages[-1]["content"]
             return {
                 "inner_monologue": "需要搜索",
                 "personality_query": user_prompt,
@@ -359,14 +365,6 @@ def test_assemble_and_generate_returns_references(
                 "needs_web_search": True,
                 "search_query": user_prompt,
             }
-        return original_chat_structured(system_prompt, user_prompt, response_format, temperature)
-
-    monkeypatch.setattr(fake_llm, "chat_structured", _patched_chat_structured)
-
-    # The final reply generation now goes through the messages-based structured_chat.
-    original_structured_chat = fake_llm.structured_chat
-
-    def _patched_structured_chat(messages, response_format, temperature=0.2):
         if response_format.__name__ == "AssistantReply":
             return {
                 "text": "根据参考资料，太阳系有八大行星。",
@@ -426,11 +424,12 @@ def test_web_doc_without_url_does_not_register_empty_ref_key(
     pg = PostgresStore()
     session_id = pg.create_session()
 
-    original_chat_structured = fake_llm.chat_structured
+    # think 与回复生成都走 messages 版 structured_chat。
+    original_structured_chat = fake_llm.structured_chat
 
-    def _patched_chat_structured(system_prompt, user_prompt, response_format, temperature=0.2):
-        name = response_format.__name__
-        if name == "ThinkDecision":
+    def _patched_structured_chat(messages, response_format, temperature=0.2):
+        if response_format.__name__ == "ThinkDecision":
+            user_prompt = messages[-1]["content"]
             return {
                 "inner_monologue": "需要搜索",
                 "personality_query": user_prompt,
@@ -438,13 +437,6 @@ def test_web_doc_without_url_does_not_register_empty_ref_key(
                 "needs_web_search": True,
                 "search_query": user_prompt,
             }
-        return original_chat_structured(system_prompt, user_prompt, response_format, temperature)
-
-    monkeypatch.setattr(fake_llm, "chat_structured", _patched_chat_structured)
-
-    original_structured_chat = fake_llm.structured_chat
-
-    def _patched_structured_chat(messages, response_format, temperature=0.2):
         if response_format.__name__ == "AssistantReply":
             return {
                 "text": "根据参考资料回复。",
@@ -522,11 +514,11 @@ def test_web_memory_refetch_is_idempotent(fake_llm, pg_available, chroma_store, 
                 )
             ]
 
-    original_chat_structured = fake_llm.chat_structured
+    original_structured_chat = fake_llm.structured_chat
 
-    def _patched_chat_structured(system_prompt, user_prompt, response_format, temperature=0.2):
-        name = response_format.__name__
-        if name == "ThinkDecision":
+    def _patched_structured_chat(messages, response_format, temperature=0.2):
+        if response_format.__name__ == "ThinkDecision":
+            user_prompt = messages[-1]["content"]
             return {
                 "inner_monologue": "需要搜索",
                 "personality_query": user_prompt,
@@ -534,9 +526,9 @@ def test_web_memory_refetch_is_idempotent(fake_llm, pg_available, chroma_store, 
                 "needs_web_search": True,
                 "search_query": user_prompt,
             }
-        return original_chat_structured(system_prompt, user_prompt, response_format, temperature)
+        return original_structured_chat(messages, response_format, temperature)
 
-    monkeypatch.setattr(fake_llm, "chat_structured", _patched_chat_structured)
+    monkeypatch.setattr(fake_llm, "structured_chat", _patched_structured_chat)
 
     pg = PostgresStore()
 
@@ -657,16 +649,21 @@ def test_think_wants_web_but_disabled_completes_without_web(
             ]
 
     # Force the think node to decide web search is needed for this turn.
-    def _force_web_search(system_prompt, user_prompt, response_format, temperature=0.2):
-        return {
-            "inner_monologue": "需要搜索",
-            "personality_query": user_prompt,
-            "memory_query": user_prompt,
-            "needs_web_search": True,
-            "search_query": user_prompt,
-        }
+    original_structured_chat = fake_llm.structured_chat
 
-    monkeypatch.setattr(fake_llm, "chat_structured", _force_web_search)
+    def _patched_structured_chat(messages, response_format, temperature=0.2):
+        if response_format.__name__ == "ThinkDecision":
+            user_prompt = messages[-1]["content"]
+            return {
+                "inner_monologue": "需要搜索",
+                "personality_query": user_prompt,
+                "memory_query": user_prompt,
+                "needs_web_search": True,
+                "search_query": user_prompt,
+            }
+        return original_structured_chat(messages, response_format, temperature)
+
+    monkeypatch.setattr(fake_llm, "structured_chat", _patched_structured_chat)
 
     graph = DialogueGraph(
         pg_store=pg,
@@ -734,10 +731,11 @@ def test_settings_enable_web_search_false_short_circuits_web_route(
 
 def _force_web_think(monkeypatch, fake_llm):
     """让 think 节点决策本轮需要联网搜索。"""
-    original = fake_llm.chat_structured
+    original = fake_llm.structured_chat
 
-    def _patched(system_prompt, user_prompt, response_format, temperature=0.2):
+    def _patched(messages, response_format, temperature=0.2):
         if response_format.__name__ == "ThinkDecision":
+            user_prompt = messages[-1]["content"]
             return {
                 "inner_monologue": "需要搜索",
                 "personality_query": user_prompt,
@@ -745,9 +743,9 @@ def _force_web_think(monkeypatch, fake_llm):
                 "needs_web_search": True,
                 "search_query": user_prompt,
             }
-        return original(system_prompt, user_prompt, response_format, temperature)
+        return original(messages, response_format, temperature)
 
-    monkeypatch.setattr(fake_llm, "chat_structured", _patched)
+    monkeypatch.setattr(fake_llm, "structured_chat", _patched)
 
 
 def _spy_assistant_reply_messages(monkeypatch, fake_llm) -> list:

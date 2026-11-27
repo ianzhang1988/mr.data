@@ -35,7 +35,8 @@ def _web_doc(
     )
 
 
-def _force_web_search(system_prompt, user_prompt, response_format, temperature=0.2):
+def _force_web_search(messages, response_format, temperature=0.2):
+    user_prompt = messages[-1]["content"]
     return {
         "inner_monologue": "需要搜索",
         "personality_query": user_prompt,
@@ -46,7 +47,14 @@ def _force_web_search(system_prompt, user_prompt, response_format, temperature=0
 
 
 def _build_graph(fake_llm, pg, chroma_store, monkeypatch, runner=None, docs=None):
-    monkeypatch.setattr(fake_llm, "chat_structured", _force_web_search)
+    original_structured_chat = fake_llm.structured_chat
+
+    def _patched_structured_chat(messages, response_format, temperature=0.2):
+        if response_format.__name__ == "ThinkDecision":
+            return _force_web_search(messages, response_format, temperature)
+        return original_structured_chat(messages, response_format, temperature)
+
+    monkeypatch.setattr(fake_llm, "structured_chat", _patched_structured_chat)
     return DialogueGraph(
         pg_store=pg,
         chroma_store=chroma_store,

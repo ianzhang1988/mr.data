@@ -41,7 +41,8 @@ class FakeWebSearch:
     def search(self, query: str) -> list[WebDoc]:
         return self._docs
 
-def _force_web_search(system_prompt, user_prompt, response_format, temperature=0.2):
+def _force_web_search(messages, response_format, temperature=0.2):
+    user_prompt = messages[-1]["content"]
     return {
         "inner_monologue": "需要搜索",
         "personality_query": user_prompt,
@@ -88,19 +89,19 @@ def test_web_doc_filtering_not_undone_by_state_merge(
         ),
     ]
 
-    original_chat_structured = fake_llm.chat_structured
+    original_structured_chat = fake_llm.structured_chat
 
-    def _patched_chat_structured(system_prompt, user_prompt, response_format, temperature=0.2):
+    def _patched_structured_chat(messages, response_format, temperature=0.2):
         name = response_format.__name__
         if name == "ThinkDecision":
-            return _force_web_search(system_prompt, user_prompt, response_format, temperature)
+            return _force_web_search(messages, response_format, temperature)
         if name == "WebDocExtraction":
-            if "蛋糕" in user_prompt:
+            if "蛋糕" in messages[-1]["content"]:
                 return {"is_relevant": False, "extracted_text": ""}
             return {"is_relevant": True, "extracted_text": ""}
-        return original_chat_structured(system_prompt, user_prompt, response_format, temperature)
+        return original_structured_chat(messages, response_format, temperature)
 
-    monkeypatch.setattr(fake_llm, "chat_structured", _patched_chat_structured)
+    monkeypatch.setattr(fake_llm, "structured_chat", _patched_structured_chat)
     monkeypatch.setattr(settings, "enable_web_doc_extraction", True)
 
     graph = DialogueGraph(
@@ -540,6 +541,45 @@ def test_guidance_keeps_language_anchor(
 
     system = llm.reply_messages[0]["content"]
     assert "与用户输入相同的语言" in system
+
+class _RecordingThinkLLM(FakeLLMClient):
+    """记录 ThinkDecision 调用时传入的消息序列。"""
+
+    def __init__(self):
+        super().__init__()
+        self.think_messages: list[dict] = []
+
+    def structured_chat(self, messages, response_format, temperature=0.2):
+        if response_format.__name__ == "ThinkDecision":
+            self.think_messages = messages
+        return super().structured_chat(messages, response_format, temperature)
+
+def test_think_sees_rendered_dialogue_history(
+    test_session_id, pg_available, chroma_store, temp_log_dir
+):
+    """think 与回复生成同源历史：think 收到的消息序列中可见先前轮内容、
+    当前输入在最后——拦住 think 对历史失明（「再试一下」无法解析检索主题、
+    误判不需要搜索）的回归。"""
+    if not pg_available:
+        pytest.skip("PostgreSQL not available")
+
+    pg = PostgresStore()
+    llm = _RecordingThinkLLM()
+    graph = _setup_seeded_graph(pg, chroma_store, llm)
+    pg.create_session(test_session_id)
+
+    _seed_turn(pg, test_session_id, "历史问题一", "历史回答一")
+
+    reply = graph.chat(test_session_id, "再试一下")
+    assert reply.text
+
+    think_messages = llm.think_messages
+    assert think_messages, "ThinkDecision 应该被调用"
+    assert think_messages[0]["role"] == "system"
+    history_text = "\n".join(m["content"] for m in think_messages[1:-1])
+    assert "历史问题一" in history_text
+    assert "历史回答一" in history_text
+    assert "再试一下" in think_messages[-1]["content"]
 
 def test_history_turns_become_alternating_messages(
     test_session_id, pg_available, chroma_store, temp_log_dir

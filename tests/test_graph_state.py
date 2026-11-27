@@ -523,6 +523,24 @@ def test_select_dimensions_empty_or_failure_yields_empty(
 
     assert result["selected_dimension_ids"] == []
 
+def test_guidance_keeps_language_anchor(
+    test_session_id, pg_available, chroma_store, temp_log_dir
+):
+    """安全关键（改进 113）：语言一致性锚必须始终在 system guidance 段——
+    拦住重写/裁剪 prompt 时误删锚定、英文台词污染回复语言的回归。"""
+    if not pg_available:
+        pytest.skip("PostgreSQL not available")
+
+    pg = PostgresStore()
+    llm = _RecordingReplyLLM()
+    graph = _setup_seeded_graph(pg, chroma_store, llm)
+    pg.create_session(test_session_id)
+
+    graph.chat(test_session_id, "你好")
+
+    system = llm.reply_messages[0]["content"]
+    assert "与用户输入相同的语言" in system
+
 def test_history_turns_become_alternating_messages(
     test_session_id, pg_available, chroma_store, temp_log_dir
 ):

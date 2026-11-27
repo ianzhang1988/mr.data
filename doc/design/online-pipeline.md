@@ -87,7 +87,7 @@ PG 事务写 4 步（user 日志、assistant 日志、维度 refs、vector refs�
 
 | section | priority | role | 内容 |
 |---|---|---|---|
-| guidance | 100 | system | 素材使用规则（人格/记忆/近期对话/web 四条） |
+| guidance | 100 | system | 素材使用规则（人格/记忆/近期对话/web 四条）+ 自然对话要求（人格渗透、反表演）+ 语言锚定 |
 | identity | 90 | system | 角色定义 + 用户身份 + 选中维度 + 内心独白 |
 | format | 100 | system | 结构化输出要求（块+引用） |
 | personality | 70 | assistant | `<personality>` XML 包裹的人格素材 |

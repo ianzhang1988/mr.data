@@ -389,3 +389,6 @@ class PersonalityPack(BaseModel):
     identity: FixedIdentity
     dimensions: list[PersonalityDimension]
     sample_lines: list[PersonalitySampleLine] = Field(default_factory=list)
+    # 外部台词文件（可选）：相对路径按 pack 文件所在目录解析，
+    # loader 加载时将其内容追加合并进 sample_lines（台词只被 mr-data ingest 消费）。
+    sample_lines_file: Optional[str] = None

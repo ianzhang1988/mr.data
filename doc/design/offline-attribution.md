@@ -43,6 +43,7 @@
 
 **本节回答：一个 delta 如何改变维度集合。** 维度计数（PG `personality_dimensions` 表）与记忆召回计数（Chroma）是两套独立数字，勿混淆。
 
+- **core / non-core 两层语义（性格设计定稿）**：core = **公共人格层（canon）**——角色本体特质，由全量语料与外部资料双重证据定义，程序上冻结（不可编辑/停用/复活/删除、永不淘汰，见下「核心保护」；归因新建维度恒为 non-core）；non-core = **关系人格层**——「用户认识的这个角色」，由归因从真实对话中习得，合法的演化方向是**向用户收敛**而非向角色收敛。两个坐标系独立：core 回答「是不是这个角色」，non-core 回答「这种相处方式对这段关系是否奏效」。non-core 的失败率淘汰因此是对关系模式的正当修剪；canon 特质必须放 core 层，留在 non-core 层会被「对用户是否有效」错误审判「是否忠实角色」。默认人格 Data 的 13 条维度全部 core，non-core 层从空开始由对话生长。
 - **强化/弱化**：`delta_success`/`delta_failure` 累加到维度计数，同时写 `adjustment_logs` 审计行（含 reason、target 日志 id、event_summary）。
 - **新建维度**：delta 无 dimension_id 且给出第一人称描述时 insert。新建是最后手段——prompt 要求先逐条对照「其余活跃维度」。
 - **新建去重**：归因产出后、落库前，批量 LLM 判断候选新维度与既有活跃维度是否语义重合（从严：只有明显重合才归并）；命中则改挂既有维度；判断失败按「允许新建」降级。开关 `enable_dimension_dedup`。

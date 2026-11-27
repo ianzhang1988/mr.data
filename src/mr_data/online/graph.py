@@ -11,6 +11,7 @@ from mr_data.db import PostgresStore, ChromaStore
 from mr_data.db.chunking import split_text_chunks
 from mr_data.db.chroma import EmbeddedMemoryItem, _warn_if_over_budget, web_chunk_base_id
 from mr_data.llm import LLMClient
+from mr_data.llm.client import _extract_json
 from mr_data.llm.tokenizer import TokenCounter
 from mr_data.logging import get_logger
 from mr_data.models import (
@@ -44,6 +45,29 @@ from mr_data.online.web_search import WebSearchTool
 
 # 当结构化回复与纯文本回退均失败时使用的静态兜底文案。
 _STATIC_FALLBACK_REPLY = "我的处理回路暂时受到干扰，无法组织回复。"
+
+
+def _reply_from_decision(
+    decision: AssistantReply, known_refs: dict[str, str]
+) -> tuple[str, list[ReplyBlock]]:
+    """AssistantReply → (reply, blocks)：引用只保留 known_refs 中的素材 id，
+    source_type 以素材列表标注为准。主路径与 fallback 重解析路径共用。"""
+    blocks = [
+        ReplyBlock(
+            text=block.text,
+            references=[
+                ReplyReference(
+                    id=ref.id,
+                    source_type=known_refs.get(ref.id, ref.source_type),
+                    summary=ref.summary,
+                )
+                for ref in block.references
+                if ref.id in known_refs
+            ],
+        )
+        for block in decision.blocks
+    ]
+    return decision.text, blocks
 
 # 记忆过滤展示文本等比压缩时附加的省略标记（发给 LLM 的展示副本专用，源 doc 不动）。
 _MEMORY_FILTER_TRUNCATION_MARKER = "\n\n[记忆过长，已省略后续内容]"
@@ -942,41 +966,53 @@ class DialogueGraph:
 
         reply = ""
         blocks: list[ReplyBlock] = []
+        decision: AssistantReply | None = None
         try:
             raw = self.llm.structured_chat(
                 llm_messages, AssistantReply, temperature=0.8)
             decision = AssistantReply.model_validate(raw)
-            reply = decision.text
-            blocks = [
-                ReplyBlock(
-                    text=block.text,
-                    references=[
-                        ReplyReference(
-                            id=ref.id,
-                            source_type=known_refs.get(
-                                ref.id, ref.source_type),
-                            summary=ref.summary,
-                        )
-                        for ref in block.references
-                        if ref.id in known_refs
-                    ],
-                )
-                for block in decision.blocks
-            ]
         except Exception as exc:
             self.logger.warning(
-                "Structured reply generation failed; falling back to plain text",
+                "Structured reply generation failed; retrying once before fallback",
                 extra={
                     "event": "chat.reply_fallback",
                     "session_id": state["session_id"],
                     "details": {"error": str(exc)},
                 },
             )
+            # 空白/瞬时故障先原样重试一次 structured，仍失败才降级纯文本。
+            try:
+                raw = self.llm.structured_chat(
+                    llm_messages, AssistantReply, temperature=0.8)
+                decision = AssistantReply.model_validate(raw)
+            except Exception:
+                decision = None
+        if decision is not None:
+            reply, blocks = _reply_from_decision(decision, known_refs)
+        else:
             try:
                 fallback_text = self.llm.chat_with_messages(
                     llm_messages, temperature=0.8)
-                reply = fallback_text
-                blocks = [ReplyBlock(text=fallback_text, references=[])]
+                # plain-text 兜底输出可能仍是 AssistantReply JSON（模型按 format
+                # 指令作答），能解析则按结构化结果使用，避免原始 JSON 泄漏给用户。
+                try:
+                    reparsed = AssistantReply.model_validate(
+                        _extract_json(fallback_text))
+                except Exception:
+                    reparsed = None
+                if reparsed is not None:
+                    reply, blocks = _reply_from_decision(reparsed, known_refs)
+                    self.logger.info(
+                        "Plain text fallback reparsed as structured reply",
+                        extra={
+                            "event": "chat.reply_fallback_reparsed",
+                            "session_id": state["session_id"],
+                            "details": {"block_count": len(blocks)},
+                        },
+                    )
+                else:
+                    reply = fallback_text
+                    blocks = [ReplyBlock(text=fallback_text, references=[])]
             except Exception as fallback_exc:
                 self.logger.warning(
                     "Plain text reply fallback also failed; using static fallback",

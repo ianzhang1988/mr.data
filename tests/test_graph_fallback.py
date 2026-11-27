@@ -285,3 +285,104 @@ def test_log_dialogue_web_memory_query_records_search_query(
     stored = chroma_store.memories.get(include=["metadatas"])
     assert len(stored["metadatas"]) >= 1
     assert all(meta["query"] == "实际搜索词" for meta in stored["metadatas"])
+
+
+class _StructuredReplyFailsOnceLLM(FakeLLMClient):
+    """structured_chat（AssistantReply）第一次抛异常，第二次成功。"""
+
+    def __init__(self):
+        super().__init__()
+        self.assistant_reply_calls = 0
+        self.plain_text_calls = 0
+
+    def structured_chat(self, messages, response_format, temperature=0.2):
+        if response_format.__name__ == "AssistantReply":
+            self.assistant_reply_calls += 1
+            if self.assistant_reply_calls == 1:
+                raise RuntimeError("transient blank reply")
+        return super().structured_chat(messages, response_format, temperature)
+
+    def chat_with_messages(self, messages, temperature=0.7):
+        self.plain_text_calls += 1
+        return super().chat_with_messages(messages, temperature)
+
+
+class _StructuredFailsPlainReturnsJsonLLM(FakeLLMClient):
+    """structured_chat（AssistantReply）始终抛异常；纯文本兜底返回 AssistantReply JSON。"""
+
+    def structured_chat(self, messages, response_format, temperature=0.2):
+        if response_format.__name__ == "AssistantReply":
+            raise RuntimeError("structured reply failed")
+        return super().structured_chat(messages, response_format, temperature)
+
+    def chat_with_messages(self, messages, temperature=0.7):
+        return (
+            '{"text": "重解析回复。", "blocks": [{"text": "重解析回复。", '
+            '"references": [{"id": "unknown-id", "source_type": "web", '
+            '"summary": "不存在的素材"}]}]}'
+        )
+
+
+def _assemble_state(pg, test_session_id):
+    dimensions = pg.list_dimensions(active_only=True)
+    return {
+        "session_id": test_session_id,
+        "user_input": "测试输入",
+        "identity": pg.get_identity(),
+        "user_identity": None,
+        "dimensions": dimensions,
+        "selected_dimension_ids": [d.id for d in dimensions if d.id is not None],
+        "personality_docs": [],
+        "memory_docs": [],
+        "messages": [],
+        "web_docs": [],
+        "inner_monologue": None,
+    }
+
+
+@pytest.mark.usefixtures("reset_pg_state")
+def test_structured_reply_retried_once_before_fallback(
+    test_session_id, pg, chroma_store
+):
+    """结构化回复首次失败（如空白响应）先原样重试一次，成功则不降级纯文本。"""
+    pg.create_session(test_session_id)
+
+    llm = _StructuredReplyFailsOnceLLM()
+    graph = DialogueGraph(
+        pg_store=pg,
+        chroma_store=chroma_store,
+        llm=llm,
+        enable_web_search=False,
+    )
+
+    assemble_state = graph._assemble_and_generate(_assemble_state(pg, test_session_id))
+
+    assert llm.assistant_reply_calls == 2
+    assert llm.plain_text_calls == 0
+    assert assemble_state["reply"] == "这是一个测试回复。"
+
+
+@pytest.mark.usefixtures("reset_pg_state")
+def test_plain_text_fallback_reparsed_as_structured(
+    test_session_id, pg, chroma_store, caplog, monkeypatch
+):
+    """纯文本兜底输出若实为 AssistantReply JSON，按结构化结果使用并过滤未知引用，
+    避免原始 JSON 直接泄漏给用户（session b5f407aa #40 的泄漏形态）。"""
+    pg.create_session(test_session_id)
+
+    graph = DialogueGraph(
+        pg_store=pg,
+        chroma_store=chroma_store,
+        llm=_StructuredFailsPlainReturnsJsonLLM(),
+        enable_web_search=False,
+    )
+    open_log_propagation(caplog, monkeypatch)  # 须在 graph 构造后（构造会重置 propagate）
+
+    assemble_state = graph._assemble_and_generate(_assemble_state(pg, test_session_id))
+
+    assert assemble_state["reply"] == "重解析回复。"
+    # unknown-id 不在 known_refs 中，引用被过滤为空。
+    assert assemble_state["reply_blocks"] == [
+        ReplyBlock(text="重解析回复。", references=[])
+    ]
+    assert len(capture_events(caplog, "chat.reply_fallback_reparsed")) == 1

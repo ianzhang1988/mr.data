@@ -34,9 +34,11 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    llm_base_url: str = "https://api.openai.com/v1"
+    # 默认 DeepSeek（OpenAI 兼容协议，api-docs.deepseek.com）；
+    # 模型名 deepseek-flash 为官方现行名（旧名 deepseek-chat/deepseek-v4-flash 由兼容映射服务）
+    llm_base_url: str = "https://api.deepseek.com/v1"
     llm_api_key: str = ""
-    llm_model: str = "gpt-4o-mini"
+    llm_model: str = "deepseek-flash"
     # 结构化输出模式：parse（仅原生解析）/ prompt（仅 schema-in-prompt）/ auto
     # （三级降级链 parse → json_object → prompt；降级标记只管本轮，每轮 chat 入口重探）
     llm_structured_mode: str = "auto"

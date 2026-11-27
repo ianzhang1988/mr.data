@@ -105,17 +105,18 @@ source .venv/bin/activate   # 或者后续命令统一加 uv run 前缀
 ### 2. 配置环境变量
 
 ```bash
+mr-data init-env        # 生成 .env.example（模板与默认值来自程序，可随时重新生成）
+# 编辑 .env.example，至少填入 LLM 信息，然后另存为 .env：
 cp .env.example .env
-# 编辑 .env，至少填入 LLM 信息
 ```
 
 示例 `.env`：
 
 ```env
-# LLM（OpenAI 兼容接口）
-MR_DATA_LLM_BASE_URL=https://api.openai.com/v1
+# LLM（OpenAI 兼容接口，默认 DeepSeek）
+MR_DATA_LLM_BASE_URL=https://api.deepseek.com/v1
 MR_DATA_LLM_API_KEY=sk-xxx
-MR_DATA_LLM_MODEL=gpt-4o-mini
+MR_DATA_LLM_MODEL=deepseek-flash
 
 # pgembed 嵌入式 PostgreSQL（默认开启，无需安装外部 PG）
 MR_DATA_USE_PGEMBED=true

@@ -413,3 +413,30 @@ def test_stop_runtime_with_notice_silent_when_fast(monkeypatch):
 
     _stop_runtime_with_notice(_FakeRuntime(), first_delay=0.01, repeat_delay=0.02)
     assert printed == []
+
+
+def test_init_env_generates_example_and_never_touches_env(tmp_path, monkeypatch):
+    """init-env 生成 .env.example（内容 = 程序模板渲染），且绝不触碰已有 .env。"""
+    from mr_data.env_template import render_env
+
+    monkeypatch.setattr("mr_data.cli._PROJECT_ROOT", tmp_path)
+    (tmp_path / ".env").write_text("REAL_KEY=sk-keep-me\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["init-env"])
+
+    assert result.exit_code == 0
+    assert (tmp_path / ".env.example").read_text(encoding="utf-8") == render_env()
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == "REAL_KEY=sk-keep-me\n"
+
+
+def test_init_env_refreshes_stale_example(tmp_path, monkeypatch):
+    """.env.example 是生成物：重复执行覆盖刷新为当前程序模板（不追加、不残留旧内容）。"""
+    from mr_data.env_template import render_env
+
+    monkeypatch.setattr("mr_data.cli._PROJECT_ROOT", tmp_path)
+    (tmp_path / ".env.example").write_text("STALE=1\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["init-env"])
+
+    assert result.exit_code == 0
+    assert (tmp_path / ".env.example").read_text(encoding="utf-8") == render_env()

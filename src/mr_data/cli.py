@@ -10,7 +10,8 @@ from rich import print as rprint
 from rich.markup import escape
 from rich.prompt import Prompt
 
-from mr_data.config import settings
+from mr_data.config import settings, _PROJECT_ROOT
+from mr_data.env_template import render_env
 from mr_data.db import PostgresStore, ChromaStore, PgEmbedManager
 from mr_data.db.chroma import line_doc_id
 from mr_data.db.personality_loader import load_personality_pack
@@ -453,6 +454,21 @@ def offline() -> None:
         raise typer.Exit(1)
     if status == "failed":
         raise typer.Exit(1)
+
+
+@app.command("init-env")
+def init_env() -> None:
+    """生成/刷新 .env.example（由程序内模板渲染，默认值取自 Settings）。
+
+    使用流程：生成后编辑 .env.example，另存（改名）为 .env 生效；
+    本命令只写 .env.example，永不触碰 .env。
+    """
+    target = _PROJECT_ROOT / ".env.example"
+    target.write_text(render_env(), encoding="utf-8")
+    rprint(
+        f"[green]已生成 {target}[/green]。"
+        "请编辑后另存为 .env（如 cp .env.example .env），至少填入 MR_DATA_LLM_API_KEY。"
+    )
 
 
 @app.command()

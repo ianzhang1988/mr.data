@@ -38,7 +38,7 @@ flowchart LR
 LLM 从活跃维度中选出本次应起作用的一个或多个 → `selected_dimension_ids`。**三态语义**：`[]` = 本轮无人格侧重（LLM 明确不选或调用失败），key 缺失才防御性回退全量——两种「空」不得混同，因为空选择会如实写入 `dialogue_dimension_refs` 供离线归因区分激活维度。幻觉 id 白名单过滤 + warning。
 
 ### think
-单次结构化 LLM 调用，产出四路检索决策 + 内心独白 → `inner_monologue` / `personality_query` / `memory_query` / `needs_web_search` / `search_query`；`retrieval_query` = `memory_query`（历史遗留命名，日志沿用）。`inner_monologue` 语义为**当下观察与疑问（非回应计划，不预演回复内容或措辞）**——独白会注入 identity 段，若定义为「打算如何回应」，回复模型会把独白当剧本照读，产出机械套路。检索 query 由 LLM 语义改写而非用户原文。think prompt 含**与回复生成同源渲染的对话历史**（共用 `_render_history_messages`，同一 token 预算与最老整轮裁剪逻辑，裁剪事件 `think.history_trimmed`）——think 对历史失明会让「再试一下」类指代无法解析、误判不需要搜索。`needs_web_search` 判据为知识边界：时效性强/本地实时/需核实的事实触发，闲聊与上下文已有信息不触发；重试未完成的检索按原始需求重新判断。fallback 决策 needs_web_search=False——think 失败时宁可不联网也不冒风险，搜索开关在节点内再强制一次。
+单次结构化 LLM 调用，产出四路检索决策 + 内心独白 → `inner_monologue` / `personality_query` / `memory_query` / `needs_web_search` / `search_query`；`retrieval_query` = `memory_query`（历史遗留命名，日志沿用）。system prompt 首行注入当前日期（`_current_date`），search_query 的年份等时间词以它为锚，不再依赖模型知识截止。`inner_monologue` 语义为**当下观察与疑问（非回应计划，不预演回复内容或措辞）**——独白会注入 identity 段，若定义为「打算如何回应」，回复模型会把独白当剧本照读，产出机械套路。检索 query 由 LLM 语义改写而非用户原文。think prompt 含**与回复生成同源渲染的对话历史**（共用 `_render_history_messages`，同一 token 预算与最老整轮裁剪逻辑，裁剪事件 `think.history_trimmed`）——think 对历史失明会让「再试一下」类指代无法解析、误判不需要搜索。`needs_web_search` 判据为知识边界：时效性强/本地实时/需核实的事实触发，闲聊与上下文已有信息不触发；重试未完成的检索按原始需求重新判断。fallback 决策 needs_web_search=False——think 失败时宁可不联网也不冒风险，搜索开关在节点内再强制一次。
 
 ### retrieve_web / extract_web_pages / filter_web_docs
 web 子管道三节点，整体受 `enable_web_search` 单一开关与 think 决策控制，内部细节见 #6。节点级残余异常（provider 兜底之后 search tool 整体抛错、extract 中途抛错、整份过滤崩溃）不穿透图：整分支清空 `web_docs`（不留半截素材）+ 记 `node_errors`，由 assemble 以故障通告方式告知 LLM（D-4，见 #3/#7）。
@@ -87,7 +87,7 @@ PG 事务写 4 步（user 日志、assistant 日志、维度 refs、vector refs�
 
 | section | priority | role | 内容 |
 |---|---|---|---|
-| guidance | 100 | system | 素材使用规则（人格/记忆/近期对话/web 四条）+ 自然对话要求（人格渗透、反表演）+ 语言锚定 |
+| guidance | 100 | system | 首行当前日期锚点（相对时间词以此为准）+ 素材使用规则（人格/记忆/近期对话/web 四条）+ 自然对话要求（人格渗透、反表演）+ 语言锚定 |
 | identity | 90 | system | 角色定义 + 用户身份 + 选中维度 + 内心独白 |
 | format | 100 | system | 结构化输出要求（块+引用） |
 | personality | 70 | assistant | `<personality>` XML 包裹的人格素材 |

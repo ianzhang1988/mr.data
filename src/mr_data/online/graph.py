@@ -47,6 +47,11 @@ from mr_data.online.web_search import WebSearchTool
 _STATIC_FALLBACK_REPLY = "我的处理回路暂时受到干扰，无法组织回复。"
 
 
+def _current_date() -> str:
+    """当前日期（本地），注入 think 与回复 prompt 作为时间词锚点。"""
+    return datetime.now().date().isoformat()
+
+
 def _reply_from_decision(
     decision: AssistantReply, known_refs: dict[str, str]
 ) -> tuple[str, list[ReplyBlock]]:
@@ -462,7 +467,9 @@ class DialogueGraph:
             for dim in selected_dimensions
         ) or "（未特别选中）"
 
-        system = f"""你是一个查询改写与内心独白生成助手。请根据用户输入、近期对话和本次应重点参考的性格维度，生成以下结构化字段：
+        system = f"""当前日期：{_current_date()}。search_query 中涉及年份等时间词时以此为准。
+
+你是一个查询改写与内心独白生成助手。请根据用户输入、近期对话和本次应重点参考的性格维度，生成以下结构化字段：
 1. inner_monologue：以第一人称写一句你此刻的内心活动——你对用户这句话的观察、你的疑问或联想。它只是你在想什么，不是回应计划；不要在里面预演回复的内容或措辞，回复会另行生成。
 2. personality_query：用于检索性格向量库的简短语义查询（性格向量库中有你之前的思路、决定、内心独白、对话等），推荐用例如概念、理论、高层次抽象的用语。
 3. memory_query：用于检索记忆向量库的简短语义查询（记忆向量库中有过往对话、其他方式获取的信息，如文档、网页等）。
@@ -915,6 +922,7 @@ class DialogueGraph:
             known_refs[d.id] = d.metadata.source_type
 
         guidance_text = (
+            f"当前日期：{_current_date()}。对话中出现「今天、最近、本周」等相对时间词时以此为准。\n"
             "你将进行一段角色对话，会用到几类参考资料：\n"
             "1. 人格素材（<personality>）：你（角色）过往说过的话与相关场景，定义了你的语言质感与性格底色。"
             "让它们自然渗透进你的语气、措辞与思维方式——它们不是待展示或待引用的清单。"

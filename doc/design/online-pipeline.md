@@ -91,7 +91,7 @@ PG 事务写 4 步（user 日志、assistant 日志、维度 refs、vector refs�
 | identity | 90 | system | 角色定义 + 用户身份 + 选中维度 + 内心独白 |
 | format | 100 | system | 结构化输出要求（块+引用） |
 | personality | 70 | assistant | `<personality>` XML 包裹的人格素材 |
-| memory | 60 | assistant | `<memory>` 包裹的记忆素材 |
+| memory | 60 | system | `<memory>` 包裹的记忆素材，非空时素材列表前附档案标注（历史会话记录，仅供查阅背景与事实）——assistant 角色注入会让模型把过往原话当自己的发言沿袭，是自我模仿回声的根源 |
 | web | 40 | assistant | `<web>` 包裹的网络资料 |
 
 `priority ≥ 80` 为必保区；素材区按 人格 > 记忆 > web 排序——压缩先牺牲 web（事实），最后才动人格。

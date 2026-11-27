@@ -617,11 +617,14 @@ def test_history_turns_become_alternating_messages(
         "assistant: 回答二",
     ]
 
-    # 人格/记忆/网络等素材仍集中在 base 的 assistant 消息内。
+    # 人格/网络素材集中在 base 的 assistant 消息内；
+    # 记忆素材是历史档案，走 system 消息（方案 2 定稿），不在 assistant 块内。
+    system_base = llm_messages[0]["content"]
     assistant_base = llm_messages[1]["content"]
     assert "<personality>" in assistant_base
-    assert "<memory>" in assistant_base
     assert "<web>" in assistant_base
+    assert "<memory>" in system_base
+    assert "<memory>" not in assistant_base
 
     # 当前输入是最后一条消息。
     assert llm_messages[-1] == {"role": "user", "content": "用户说：当前问题"}

@@ -833,6 +833,13 @@ class DialogueGraph:
         memory_text = "\n".join(
             _render_memory_doc(d) for d in memory_docs
         )
+        if memory_text:
+            # 方案 2 定稿：memory 素材是历史档案而非当前对话的一部分，
+            # 贴近素材的标注比 guidance 更能防止模型沿袭其中的表述。
+            memory_text = (
+                "（以下是你与用户过去会话留下的记录，时间早于当前对话，"
+                "仅供查阅背景与事实。）\n\n" + memory_text
+            )
         # 改进 79：web 文档身份即 metadata.url，素材行直接标注 url。
         web_text = "\n".join(_render_web_doc(d) for d in web_docs)
 
@@ -883,11 +890,13 @@ class DialogueGraph:
             known_refs[d.id] = d.metadata.source_type
 
         guidance_text = (
-            "你将进行一段角色对话，后续会出现多条 assistant 消息，其中包含几类参考资料：\n"
+            "你将进行一段角色对话，会用到几类参考资料：\n"
             "1. 人格素材（<personality>）：你（角色）过往说过的话与相关场景，定义了你的语言质感与性格底色。"
             "让它们自然渗透进你的语气、措辞与思维方式——它们不是待展示或待引用的清单。"
             "你不需要在每句话里证明这些特质；真正像这个角色，比看起来在扮演他更重要。\n"
-            "2. 记忆素材（<memory>）：你和用户的过往对话或已知事实，用于保持上下文连贯。\n"
+            "2. 记忆素材（<memory>）：你与用户过去会话留下的记录片段，时间早于当前对话。"
+            "它是背景档案：你可以从中查证事实、了解曾经谈过什么，但它不是当前对话的一部分，"
+            "其中的表述也不代表你此刻的立场与口吻。\n"
             "3. 近期对话：当前会话的上下文，用于理解用户当前问题的背景。\n"
             "4. 网络资料（<web>）：来自网络的事实参考，仅作为回答依据，不要违背你的性格设定。\n"
             "回复是一段自然流动的对话：以角色的身份回应眼前的人，像真实交谈一样推进。"
@@ -902,7 +911,7 @@ class DialogueGraph:
             PromptSection("personality", wrap_section(
                 "personality", personality_text), 70, "assistant"),
             PromptSection("memory", wrap_section(
-                "memory", memory_text), 60, "assistant"),
+                "memory", memory_text), 60, "system"),
             PromptSection("web", wrap_section(
                 "web", web_text), 40, "assistant"),
         ]

@@ -2,6 +2,11 @@ import json
 import shutil
 import threading
 import uuid
+
+try:
+    import readline  # noqa: F401  # 让 input() 获得行编辑：方向键、按字符删除、历史
+except ImportError:
+    pass  # 非 Unix 平台无 readline，退回无行编辑行为
 from pathlib import Path
 from typing import Optional
 
@@ -285,6 +290,8 @@ def chat(
                 break
 
             user_input = user_input.strip()
+            if not user_input:
+                continue
             if user_input.lower() in ("/exit", "/quit", "/bye"):
                 break
 

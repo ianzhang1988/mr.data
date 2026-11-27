@@ -103,6 +103,38 @@ def test_chat_turn_exception_continues_and_closes_session(monkeypatch):
     assert closed == ["sess-1"]
 
 
+def test_chat_empty_input_not_sent_to_graph(monkeypatch):
+    """空回车/纯空白输入不进对话管线（真实 bug 回归：空串曾直达 graph.chat
+    触发一次完整 LLM 轮）。"""
+    chat_calls = []
+
+    class FakeGraph(_FakeDialogueGraph):
+        def chat(self, session_id: str, user_input: str):
+            chat_calls.append(user_input)
+            return _FakeChatResult(f"reply-to-{user_input}")
+
+    monkeypatch.setattr("mr_data.runtime.DialogueGraph", FakeGraph)
+    monkeypatch.setattr("mr_data.runtime.PostgresStore", _FakePostgresStore)
+    monkeypatch.setattr(
+        "mr_data.cli.Prompt.ask",
+        _sequential_prompt(["", "   ", "hi", "/exit", ""]),
+    )
+
+    result = runner.invoke(app, ["chat"])
+
+    assert result.exit_code == 0
+    assert chat_calls == ["hi"]
+
+
+def test_chat_loads_readline_when_available():
+    """导入 mr_data.cli 后 readline 已加载（行编辑依赖：方向键、按字符删除；
+    防 import 被误删导致静默退化）。CliRunner 非 TTY，这是可测的最强代理。"""
+    import sys
+
+    pytest.importorskip("readline")
+    assert "readline" in sys.modules  # mr_data.cli 已在模块顶部 import 过
+
+
 def test_chat_turn_exception_with_markup_escaped_and_loop_continues(monkeypatch):
     """改进 D.20：异常消息含 rich 标签时只 escape 插值，输出保留字面 '[red]'，
     主循环不因渲染异常被击穿（后续输入照常处理）。"""

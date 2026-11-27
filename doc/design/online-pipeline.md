@@ -47,7 +47,7 @@ web 子管道三节点，整体受 `enable_web_search` 单一开关与 think 决
 用语义 query 查 personality 集合（top_k 走配置）→ `personality_docs`。失败 → 空列表。
 
 ### retrieve_memories
-用语义 query 查 memories 集合（top_k 走配置）→ `memory_docs`；命中统一 recall 计数 + state 内补丁（语义见 [memory-and-retrieval.md](memory-and-retrieval.md#4)）。
+用语义 query 查 memories 集合（top_k 走配置）→ `memory_docs`；命中统一 recall 计数 + state 内补丁（语义见 [memory-and-retrieval.md](memory-and-retrieval.md#4)）。`query_memories` 支持 `max_distance` 距离阈值（在线侧传 `memory_recall_max_distance`，默认 0.7，集合为 cosine 距离；实测相关记忆 <0.65、完全无关 >0.79，取 0.7 为界）——超阈值的近邻不硬凑进上下文，发生过滤记 `retrieve.memory_distance_filtered`；默认 None 不过滤，离线验证调用不受影响。
 
 ### filter_memory_docs
 LLM 批量相关性过滤（开关 `enable_memory_relevance_filter`，**默认关**）。整份过滤 prompt（system+user_input+记忆列表）受 `memory_relevance_filter_max_tokens`（32K）总预算约束，超额时按条数等比压缩每条展示文本（源 doc 不动）并记 `retrieve.memory_filter_prompt_truncated`；失败或全过滤为空 → 保留全部——宁可多给不可漏给。

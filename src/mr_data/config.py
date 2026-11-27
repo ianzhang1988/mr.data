@@ -129,6 +129,10 @@ class Settings(BaseSettings):
     # 召回免疫门槛：recall_count 达到该次数的记忆不因超期被 prune 删除
     memory_min_recall_count: int = 3
     memory_retrieval_top_k: int = 5
+    # 记忆召回距离阈值（集合为 cosine 距离，见 CollectionMetadata.hnsw_space）：
+    # 实测相关记忆 <0.65、完全无关 >0.79，取 0.7 为界；
+    # 超过阈值的近邻不硬凑进上下文。None 表示不过滤。
+    memory_recall_max_distance: float | None = 0.7
     enable_memory_relevance_filter: bool = False
     # _filter_memory_docs 整份过滤 prompt（system+user_input+记忆列表）的 token 总预算；
     # 超额时按条数等比压缩每条展示文本（水填充同哲学，源 doc 不动），

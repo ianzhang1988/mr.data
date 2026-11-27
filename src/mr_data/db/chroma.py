@@ -520,18 +520,51 @@ class ChromaStore:
         )
         return memory_id
 
-    def query_memories(self, query: str, session_id: Optional[str] = None, top_k: int = 5) -> list[MemoryDoc]:
+    def query_memories(
+        self,
+        query: str,
+        session_id: Optional[str] = None,
+        top_k: int = 5,
+        max_distance: Optional[float] = None,
+    ) -> list[MemoryDoc]:
         where = {"session_id": session_id} if session_id else None
         _warn_if_over_budget("query_memories", query)
         query_embedding = self._memory_embedding_fn([query])[0]
         result = self.memories.query(query_embeddings=[query_embedding], n_results=top_k, where=where)
+        ids = result["ids"][0]
+        documents = result["documents"][0]
+        metadatas = result["metadatas"][0]
+        if max_distance is not None:
+            # 距离阈值闸：相关度不足的近邻不硬凑进上下文（方案 4a）。
+            distances = result["distances"][0]
+            kept = [
+                (doc_id, doc, meta)
+                for doc_id, doc, meta, dist in zip(ids, documents, metadatas, distances)
+                if dist <= max_distance
+            ]
+            dropped = len(ids) - len(kept)
+            if dropped:
+                logger.info(
+                    "Memory recall filtered by distance threshold",
+                    extra={
+                        "event": "retrieve.memory_distance_filtered",
+                        "details": {
+                            "kept": len(kept),
+                            "dropped": dropped,
+                            "max_distance": max_distance,
+                        },
+                    },
+                )
+            ids = [item[0] for item in kept]
+            documents = [item[1] for item in kept]
+            metadatas = [item[2] for item in kept]
         docs = []
-        for i in range(len(result["ids"][0])):
+        for i in range(len(ids)):
             docs.append(
                 MemoryDoc(
-                    id=result["ids"][0][i],
-                    page_content=result["documents"][0][i],
-                    metadata=self._memory_metadata_from_raw(result["metadatas"][0][i]),
+                    id=ids[i],
+                    page_content=documents[i],
+                    metadata=self._memory_metadata_from_raw(metadatas[i]),
                 )
             )
         return docs

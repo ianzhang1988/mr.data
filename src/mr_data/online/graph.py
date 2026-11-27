@@ -694,7 +694,8 @@ class DialogueGraph:
         query = state.get("memory_query") or state["user_input"]
         try:
             docs = self.chroma.query_memories(
-                query, top_k=settings.memory_retrieval_top_k)
+                query, top_k=settings.memory_retrieval_top_k,
+                max_distance=settings.memory_recall_max_distance)
         except Exception as exc:
             self.logger.warning(
                 "Memory retrieval failed; returning empty docs",

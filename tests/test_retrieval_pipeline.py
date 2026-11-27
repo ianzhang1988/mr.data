@@ -354,3 +354,46 @@ def test_filter_memories_recall_counts_only_survivors(chroma_store, monkeypatch)
     assert stored[dropped_id].get("recall_count", 0) == 0
     assert not stored[dropped_id].get("last_recalled_at")
 
+
+
+def test_query_memories_max_distance_filters_far_docs(chroma_store, monkeypatch):
+    """方案 4a：query_memories 按 max_distance 过滤超阈值近邻；None 不过滤。"""
+    fake_result = {
+        "ids": [["m1", "m2", "m3"]],
+        "documents": [["近", "中", "远"]],
+        "metadatas": [
+            [{"source_type": "web"}, {"source_type": "web"}, {"source_type": "web"}]
+        ],
+        "distances": [[0.5, 0.72, 0.9]],
+    }
+    # memories 是 property，每次访问返回新 Collection 对象，实例级补丁无效，
+    # 改为在类上补丁 property 返回带假 query 的对象。
+    class _FakeColl:
+        def query(self, **kwargs):
+            return fake_result
+
+    monkeypatch.setattr(
+        type(chroma_store), "memories", property(lambda self: _FakeColl()))
+
+    docs = chroma_store.query_memories("查询", top_k=3, max_distance=0.7)
+    assert [d.id for d in docs] == ["m1"]
+
+    docs_all = chroma_store.query_memories("查询", top_k=3)
+    assert [d.id for d in docs_all] == ["m1", "m2", "m3"]
+
+
+def test_retrieve_memories_passes_distance_threshold(chroma_store, monkeypatch):
+    """_retrieve_memories 把 settings.memory_recall_max_distance 传给 query_memories。"""
+    captured = {}
+
+    def _fake_query(query, session_id=None, top_k=5, max_distance=None):
+        captured["max_distance"] = max_distance
+        return []
+
+    monkeypatch.setattr(chroma_store, "query_memories", _fake_query)
+    graph = _make_graph(chroma_store)
+
+    graph._retrieve_memories(
+        {"session_id": "test-session", "user_input": "测试输入"})
+
+    assert captured["max_distance"] == settings.memory_recall_max_distance

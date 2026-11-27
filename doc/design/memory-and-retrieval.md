@@ -80,6 +80,7 @@ web **管道文档**（web 子管道内流转的 WebDoc）身份即 metadata.url
 **本节回答：检索命中后系统记什么、这些数字驱动什么。**
 
 - 在线 `_filter_memory_docs`（相关性过滤）之后，对实际进入 prompt 的记忆统一调 `increment_memory_recall`：dialogue 与 web 都计数（recall_count+1、刷新 last_recalled_at）。被过滤丢弃的记忆不计数，避免攒召回免疫。宿主在 filter 而非 `_retrieve_memories`（改进 107 L1）。
+- **召回距离阈值（方案 4a）**：`query_memories` 的 `max_distance` 在 top_k 近邻中再按距离过滤，超阈值不硬凑进上下文（Chroma 无分数阈值的默认行为是恒返回 top_k 条，无关近邻也会进 prompt）。在线侧传 `memory_recall_max_distance`（默认 0.7，集合为 cosine 距离；实测相关记忆 <0.65、完全无关 >0.79，取 0.7 为界），过滤记 `retrieve.memory_distance_filtered`；参数默认 None 不过滤，离线/验证调用不受影响。
 - **写回按返回 ids 对齐（Chroma 顺序契约）**：`get(ids=[...])` 返回的是存储序，与请求序无关——任何「按位置把返回的 metadata 配对回请求 id」的写法都是 bug（字段张冠李戴）。**做法**：配对一律以返回的 `ids` 数组为键（`increment_memory_recall` 即以 `found_ids` 对齐写回的范例，新写入路径照此办理）；请求中存在但返回中缺失的 id 跳过并 warning（`chroma.recall_increment_missing_ids`），不抛异常打断对话。
 - **双路径实现**：dialogue 经 `DialogueMemoryMetadata` 模型读-改-写；web 的 recall_count/last_recalled_at 是 `WebMemoryMetadata` 的 extra 字段，走裸 dict 容错路径。功能等价，统一化未做（实现卫生项，非语义问题）。
 - **内存补丁**：计数写库后，state 内（`_filter_memory_docs` 尾部）文档的 recall_count/last_recalled_at 就地 +1 刷新，保证下游 prompt 渲染与 pruning 看到的是新值。补丁范围以 `increment_memory_recall` 返回的 `found_ids`（实际命中者）为准——已被删的 id 不在补丁集合内，不重复 +1。

@@ -117,9 +117,9 @@ def test_duckduckgo_none_results_returns_empty(caplog, monkeypatch):
         def text(self, query, max_results=None):
             return None
 
-    fake_module = types.ModuleType("duckduckgo_search")
+    fake_module = types.ModuleType("ddgs")
     fake_module.DDGS = _FakeDDGS
-    monkeypatch.setitem(sys.modules, "duckduckgo_search", fake_module)
+    monkeypatch.setitem(sys.modules, "ddgs", fake_module)
 
     open_log_propagation(caplog, monkeypatch)
 

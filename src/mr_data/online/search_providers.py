@@ -46,13 +46,13 @@ class DuckDuckGoProvider(SearchProvider):
 
     def search(self, query: str) -> list[WebDoc]:
         try:
-            from duckduckgo_search import DDGS
+            from ddgs import DDGS
         except ImportError:
             logger.warning(
-                "duckduckgo_search package is not installed",
+                "ddgs package is not installed",
                 extra={
                     "event": "web.search_not_configured",
-                    "details": {"provider": self.name, "missing": "duckduckgo_search package"},
+                    "details": {"provider": self.name, "missing": "ddgs package"},
                 },
             )
             return []

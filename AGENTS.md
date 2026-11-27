@@ -29,6 +29,12 @@
 - Shell 工具默认 timeout 是 60s，**跑全量测试必须显式设置 timeout ≥ 300s**，否则会被误杀。
 - 单文件测试可能仍需支付 pgembed 启动（热 ~0.1s / 冷 ~15s）。
 
+## 实际运行调查
+
+调查线上运行问题（对话质量/搜索/记忆召回）先读 `investigation/runbook.md`：
+日志事件链、inspect_session 用法、chroma 直查距离、搜索后端对比、测试基建速查。
+调查工具在 `investigation/scripts/`，案例报告放 `investigation/cases/`（目录结构见 `investigation/README.md`）。
+
 ## 测试基建要点
 
 - PG：session 级 `pgembed_server` 复用固定集群 `/tmp/mr-data-pgembed-test-<uid>`（schema 指纹不符或启动失败会自动删目录重建）；每用例前 `reset_pg_state` 清表 + seed。

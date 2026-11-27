@@ -385,3 +385,27 @@
     - **退出收尾零改动**：CLI finally 已调 `runtime.stop()`（改用 helper）；server lifespan shutdown 已调 `runtime.stop()`——drain 自动生效。
     - 测试 +10 净新用例：新 test_web_memory_async.py 4 例（runner 解耦：chat 返回时未写入、手动任务后落库 / persist 失败不阻断 + 事件 / embed 失败不阻断 + 事件 / 批量幂等不翻倍）；新 test_task_queue.py 4 例（draining/drained 日志、队列满内联 fallback、stop 后内联、stop 超时 warning）；test_cli 2 例（慢 drain 打印提示含剩余数 / 快退出静默）；test_log_dialogue_transaction 写失败用例 seam 从 add_memory 迁到 add_memories_embedded（语义不变）。全量基线：**419 passed, 1 skipped / 80s**（上一基线 409）。
     - 文档同步：online-pipeline.md #2 log_dialogue 节点卡 + #6 沉淀条 + #7 降级链（增 embed 失败/单 doc 失败/队列满三行）；memory-and-retrieval.md 写入语义/沉淀闸/切片表写入方三处。00-index 路由自查无漂移。
+
+
+114. ✅ **对话机械感治理第一批 + 运行配置程序化**（2026-11-27）：
+    - **问题**：实际运行发现回答机械——把人格维度当清单逐条交作业、为引用资料刻意表演；DeepSeek 端点不支持原生 structured parse，auto 档每进程白付一次探测失败。
+    - **b6df732 guidance 重写治机械回答**：人格素材规则改「渗透」语义（让素材自然渗透进语气措辞，不在每句话里证明特质；真正像这个角色比看起来在扮演他更重要）+ 反表演（没有问题要问时不刻意提问、不为引用资料刻意表演）+ base_prompt 末句软化。文档 online-pipeline.md 段落表 guidance 行。
+    - **f0a2b40 llm_structured_mode 新增 json_object 钉死档**：服务端保底输出合法 JSON、schema 靠 prompt 约束，供不支持原生 parse 的端点（DeepSeek）跳过每进程 parse 探测；auto 三级降级链不变。文档 overview.md 降级链描述。
+    - **7cf671b 配置模板程序化**：env_template.py 为 .env.example 唯一事实源 + `mr-data init-env` 程序生成；LLM 默认改 DeepSeek（deepseek-flash）。文档 README。
+    - **eeb9f58 人格包重建**：13 条全 core 维度 + base_prompt 语料验证锚点 + sample_lines_file 语料外置（含 personality_analysis 分批分析文档）。
+    - 测试：test_graph_state 结构断言、test_llm_structured +3、test_env_template +2、test_cli 适配。
+
+
+115. ✅ **实际运行调查修复批次：think 治理 / 搜索后端 / 记忆回声**（2026-11-27，session b5f407aa/d404b13d 调查驱动；均待实测验收）：
+    - **问题 1「再试一下」被误判不搜**：think 对对话历史失明，「再试一下」类指代无法解析出未完成的检索主题。**bf25c0e**：think prompt 渲染与回复生成同源对话历史（共用 `_render_history_messages`，同 token 预算与最老整轮裁剪）；独白去剧本化——inner_monologue 定义为当下观察与疑问而非回应计划（独白注入 identity 段，若写成「打算如何回应」会被回复模型当剧本照读）；重试未完成的检索按原始需求重新判断。文档 think 节。
+    - **问题 2 搜索返回垃圾**：duckduckgo_search 旧包已弃用，其内部 Bing 抓取降级路径返回不可控内容（chroma 元数据实锤：Droppie 回收商店、marktplaats 二手车页混入「北京演出」搜索）。**7449413** 迁移 ddgs 新包（provider 名仍 duckduckgo、配置不变），pyproject 依赖换 `ddgs>=9.0`，uv.lock 重解析。
+    - **问题 3 机械感主因=记忆回声**：memory 段以 assistant 角色注入 = 把上一轮原话伪装成「我自己刚说过的话」，模型接着自己的句式往下说（「请指定时间窗口与类别」跨轮重复 3 次实锤）。**fc1cc0b** 改 system 侧档案注入：memory 段 role assistant→system + 非空时附档案标注（历史会话记录，仅供查阅背景与事实，不代表此刻立场与口吻）；guidance 素材规则第 2 条对位（刻意不含「禁止复述」，要点是让模型明白这只是过去的记录）。文档段落表 memory 行。
+    - **cd25f2e 调查脚本入库**：`scripts/inspect_session.py`（PG 会话+dialogue_logs metadata 导出）、`scripts/test_ddgs.py`（新旧搜索包同 query 对比）。
+    - 测试：test_e2e/test_graph_state 适配同源历史渲染与 memory 段角色断言；fc1cc0b 全量基线 **431 passed, 1 skipped**。
+
+
+116. ✅ **收尾三项：回复兜底链加固 / 记忆召回距离阈值 / 当前日期注入**（2026-11-27，fix_proposals_tmp 方案 1/4a/附带项；均待实测验收）：
+    - **问题 1 #40 JSON 泄漏**：deepseek-flash 空白响应 → structured 校验失败 → plain-text 兜底把 AssistantReply JSON 当纯文本吐出（2027 字符原文入库并显示实锤）。**3f1650e**：structured 失败先原样重试一次再降级（重试不重复记 `chat.reply_fallback`）；兜底文本经 `_extract_json` + `AssistantReply.model_validate` 重解析，能解析按结构化结果用（引用经 known_refs 过滤，记 `chat.reply_fallback_reparsed`），不能解析才按纯文本；decision→(reply, blocks) 抽取 `_reply_from_decision` 主路径与重解析共用。文档降级链总表拆两行。
+    - **问题 2 召回噪声常态化**：`query_memories` 无距离闸恒返回 top_k=5——即使 query 与库里任何东西都无关，也总有 5 条「最不差」的记忆被注入 prompt。**d058adf**：`query_memories` 加 `max_distance` 参数 + 配置 `memory_recall_max_distance` 默认 0.7（集合为 cosine 距离；实测相关记忆 <0.65、完全无关 >0.79，分界干净），超阈值近邻不硬凑、过滤记 `retrieve.memory_distance_filtered`；参数默认 None 不过滤，离线归因/验证调用不受影响。文档 retrieve_memories 节 + memory-and-retrieval.md §4。
+    - **问题 3 search_query 年份停 2025**：模型知识截止导致搜索词年份错误。**4feb5a0** `_current_date()` 注入两处：think system prompt 首行（search_query 时间词锚点）+ 回复 guidance 首行（「今天/最近/本周」相对时间词锚点）；只加事实锚点，不动判据与既有措辞。
+    - 测试 +6 净新用例（兜底重试/重解析×2、距离过滤/接线×2、日期×2），全量基线 **437 passed, 1 skipped**。文档 online-pipeline.md 四处 + memory-and-retrieval.md §4；00-index 路由自查无漂移。
